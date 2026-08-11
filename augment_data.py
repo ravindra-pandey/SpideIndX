@@ -12,11 +12,9 @@ ImageFile.LOAD_TRUNCATED_IMAGES = True
 BASE_PATH = "/content/drive/MyDrive/spidex-dataset"
 
 ORIGINAL_DATASET_PATH = os.path.join(BASE_PATH, "original_dataset")
-DOWNLOADED_DATASET_PATH = os.path.join(BASE_PATH, "downloaded_dataset")
 
 AUGMENTED_ROOT_PATH = os.path.join(BASE_PATH, "augmented_dataset")
 AUGMENTED_ORIGINAL_PATH = os.path.join(AUGMENTED_ROOT_PATH, "original_augmented_dataset")
-AUGMENTED_DOWNLOADED_PATH = os.path.join(AUGMENTED_ROOT_PATH, "downloaded_augmented_dataset")
 
 # Fix reproducibility seeds
 SEED = 42
@@ -88,9 +86,6 @@ def generate_and_save_augmented_dataset(source_path, target_path):
 
 if __name__ == "__main__":
     os.makedirs(AUGMENTED_ORIGINAL_PATH, exist_ok=True)
-    os.makedirs(AUGMENTED_DOWNLOADED_PATH, exist_ok=True)
-
     print("--- Starting Offline Augmentation Run ---")
     generate_and_save_augmented_dataset(ORIGINAL_DATASET_PATH, AUGMENTED_ORIGINAL_PATH)
-    generate_and_save_augmented_dataset(DOWNLOADED_DATASET_PATH, AUGMENTED_DOWNLOADED_PATH)
     print("\nAll augmentations generated and stored successfully!")
