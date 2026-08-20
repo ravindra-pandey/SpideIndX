@@ -1,186 +1,169 @@
-import argparse
+import os
+import sys
 from pathlib import Path
-from typing import Literal, Optional, Tuple, Union
+from collections import Counter
 
-import numpy as np
+# Automatically add the project root (Spidex/) to sys.path
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+
+import random
 import torch
-import torchvision.transforms as T
-from PIL import Image
+import numpy as np
+import pandas as pd
+from PIL import ImageFile
+from torch.utils.data import DataLoader
+from torchvision import transforms
 
-DINOModelName = Literal[
-    "dinov2_vits14",
-    "dinov2_vitb14",
-    "dinov2_vitl14",
-    "dinov2_vitg14",
-    "dinov2_vits14_reg",
-    "dinov2_vitb14_reg",
-    "dinov2_vitl14_reg",
-    "dinov2_vitg14_reg",
-]
+# Import modular project utilities
+from utils.dataset import load_dataset_splits, DorsalSpiderDataset, ResizeWithPadding
+from utils.metrics import generate_experiment_reports
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
+
+# --- PATH CONFIGURATION ---
+# Read from fast local Colab NVMe disk
+BASE_PATH = "/content/spidex-dataset"
+
+# Persist all output reports back to Google Drive
+REPORTS_ROOT = "/content/drive/MyDrive/spidex-reports"
+OUTPUT_DIR = os.path.join(REPORTS_ROOT, "dinov2_latent")
+os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+SEED = 42
+random.seed(SEED)
+np.random.seed(SEED)
+torch.manual_seed(SEED)
+DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
+GAIN_THRESHOLD = 0.25
+TEMPERATURE = 0.07  # Calibrates raw cosine similarities into sharp softmax distributions
 
 
-class DinoV2Runner:
-    def __init__(
-        self,
-        model_name: DINOModelName = "dinov2_vitb14",
-        device: Optional[str] = None,
-        use_half_precision: bool = True,
-    ) -> None:
-        """
-        Runner for extracting features and dense representations using DINOv2.
-        """
-        self.device = torch.device(
-            device if device is not None else ("cuda" if torch.cuda.is_available() else "cpu")
+def get_eval_transform(size=224):
+    return transforms.Compose([
+        ResizeWithPadding(size=size, fill=(255, 255, 255)),
+        transforms.ToTensor(),
+        transforms.Normalize(
+            mean=[0.485, 0.456, 0.406],
+            std=[0.229, 0.224, 0.225]
         )
-        self.use_half_precision = use_half_precision and self.device.type == "cuda"
-        self.patch_size = 14
-
-        print(f"Loading {model_name} on {self.device}...")
-        self.model = torch.hub.load("facebookresearch/dinov2", model_name)
-        self.model.to(self.device).eval()
-
-        if self.use_half_precision:
-            self.model.half()
-
-        self.transform = T.Compose(
-            [
-                T.ToTensor(),
-                T.Normalize(mean=(0.485, 0.456, 0.406), std=(0.229, 0.224, 0.225)),
-            ]
-        )
-
-    def _prepare_image(
-        self,
-        image: Union[str, Path, Image.Image],
-        target_size: Optional[Tuple[int, int]] = None,
-    ) -> Tuple[torch.Tensor, Tuple[int, int]]:
-        """
-        Loads and transforms image. Ensures dimensions are multiples of patch_size (14).
-        """
-        if isinstance(image, (str, Path)):
-            img = Image.open(image).convert("RGB")
-        else:
-            img = image.convert("RGB")
-
-        if target_size is not None:
-            w, h = target_size
-        else:
-            w, h = img.size
-
-        # Fit to nearest multiple of patch_size (14)
-        new_w = (w // self.patch_size) * self.patch_size
-        new_h = (h // self.patch_size) * self.patch_size
-
-        if (new_w, new_h) != (img.width, img.height):
-            img = img.resize((new_w, new_h), Image.Resampling.BICUBIC)
-
-        tensor = self.transform(img).unsqueeze(0).to(self.device)
-        if self.use_half_precision:
-            tensor = tensor.half()
-
-        patch_grid_shape = (new_h // self.patch_size, new_w // self.patch_size)
-        return tensor, patch_grid_shape
-
-    @torch.inference_mode()
-    def get_cls_token(
-        self,
-        image: Union[str, Path, Image.Image],
-        target_size: Optional[Tuple[int, int]] = (224, 224),
-        normalize: bool = True,
-    ) -> np.ndarray:
-        """
-        Extracts global CLS token feature embedding for an image.
-        """
-        tensor, _ = self._prepare_image(image, target_size=target_size)
-        features = self.model(tensor)
-
-        if normalize:
-            features = torch.nn.functional.normalize(features, dim=-1)
-
-        return features.squeeze(0).cpu().float().numpy()
-
-    @torch.inference_mode()
-    def get_intermediate_features(
-        self,
-        image: Union[str, Path, Image.Image],
-        target_size: Optional[Tuple[int, int]] = (518, 518),
-        n_layers: int = 1,
-        return_patch_tokens: bool = True,
-        return_cls_token: bool = False,
-        reshape_spatial: bool = True,
-    ) -> dict:
-        """
-        Extracts token representations across intermediate transformer blocks.
-        """
-        tensor, (patch_h, patch_w) = self._prepare_image(image, target_size=target_size)
-        
-        # Returns tuple of outputs from the last `n_layers` blocks
-        blocks_out = self.model.get_intermediate_layers(
-            tensor,
-            n=n_layers,
-            return_class_token=return_cls_token,
-            reshape=False,
-        )
-
-        results = {}
-        if return_cls_token:
-            patch_tokens, cls_tokens = zip(*blocks_out)
-            results["cls_tokens"] = [c.squeeze(0).cpu().float().numpy() for c in cls_tokens]
-        else:
-            patch_tokens = blocks_out
-
-        processed_patches = []
-        for p in patch_tokens:
-            p_cpu = p.squeeze(0).cpu().float()
-            if reshape_spatial:
-                # Shape: (H_patches, W_patches, Embed_Dim)
-                p_cpu = p_cpu.reshape(patch_h, patch_w, -1)
-            processed_patches.append(p_cpu.numpy())
-
-        results["patch_tokens"] = processed_patches
-        results["spatial_shape"] = (patch_h, patch_w)
-        return results
-
-
-def parse_args():
-    parser = argparse.ArgumentParser(description="DINOv2 Feature Extractor Runner")
-    parser.add_argument("--image_path", type=str, required=True, help="Path to input image")
-    parser.add_argument(
-        "--model",
-        type=str,
-        default="dinov2_vitb14",
-        choices=[
-            "dinov2_vits14", "dinov2_vitb14", "dinov2_vitl14", "dinov2_vitg14",
-            "dinov2_vits14_reg", "dinov2_vitb14_reg", "dinov2_vitl14_reg", "dinov2_vitg14_reg"
-        ],
-        help="DINOv2 backbone model variant",
-    )
-    parser.add_argument("--device", type=str, default=None, help="Inference device (cuda/cpu)")
-    parser.add_argument("--extract_dense", action="store_true", help="Extract spatial patch tokens")
-    parser.add_argument("--img_size", type=int, default=518, help="Resize image dimension (multiple of 14)")
-    return parser.parse_args()
+    ])
 
 
 def main():
-    args = parse_args()
-    runner = DinoV2Runner(model_name=args.model, device=args.device)
+    print(f"Device: {DEVICE}", flush=True)
 
-    if args.extract_dense:
-        dense_out = runner.get_intermediate_features(
-            image=args.image_path,
-            target_size=(args.img_size, args.img_size),
-            n_layers=1,
-            return_cls_token=True,
-        )
-        patch_feats = dense_out["patch_tokens"][0]
-        print(f"Spatial Grid: {dense_out['spatial_shape']}")
-        print(f"Dense Feature Map Shape: {patch_feats.shape}")
-    else:
-        cls_feat = runner.get_cls_token(
-            image=args.image_path,
-            target_size=(224, 224),
-        )
-        print(f"CLS Embedding Shape: {cls_feat.shape}")
+    # 1. Load splits using local fast disk
+    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    num_classes = len(species_names)
+    baseline_prob = 1.0 / num_classes
+
+    print(f"Species count: {num_classes}", flush=True)
+    print(f"Total training representations (Real + Aug): {len(train_samples)}", flush=True)
+    print(f"Total test samples (Real only): {len(test_real)}", flush=True)
+
+    eval_transform = get_eval_transform(size=224)
+    train_loader = DataLoader(
+        DorsalSpiderDataset(train_samples, transform=eval_transform),
+        batch_size=16,
+        shuffle=False,
+        num_workers=2
+    )
+    test_loader = DataLoader(
+        DorsalSpiderDataset(test_real, transform=eval_transform),
+        batch_size=16,
+        shuffle=False,
+        num_workers=2
+    )
+
+    # 2. Load pre-trained DINOv2 backbone
+    print("Loading pre-trained DINOv2 (ViT-L/14)...", flush=True)
+    backbone = torch.hub.load("facebookresearch/dinov2", "dinov2_vitl14").to(DEVICE)
+    backbone.eval()
+
+    # 3. Extract train set embeddings & compute class centroid prototypes
+    print("Extracting train set embeddings & computing class prototypes...", flush=True)
+    class_prototypes = {i: [] for i in range(num_classes)}
+
+    with torch.no_grad():
+        for imgs, labels in train_loader:
+            imgs = imgs.to(DEVICE)
+            feats = backbone(imgs)
+            if isinstance(feats, tuple):
+                feats = feats[0]
+            # L2 Normalize
+            feats = feats / feats.norm(p=2, dim=-1, keepdim=True)
+            for feat, label in zip(feats, labels):
+                class_prototypes[label.item()].append(feat.cpu())
+
+    proto_matrix = torch.stack([
+        torch.stack(class_prototypes[c]).mean(dim=0) if len(class_prototypes[c]) > 0 else torch.zeros(1024)
+        for c in range(num_classes)
+    ]).to(DEVICE)
+    proto_matrix = proto_matrix / proto_matrix.norm(p=2, dim=-1, keepdim=True)
+
+    # Persist extracted prototypes to Drive
+    torch.save(
+        {
+            "proto_matrix": proto_matrix.cpu(),
+            "species_names": species_names,
+            "class_to_idx": class_to_idx,
+        },
+        os.path.join(OUTPUT_DIR, "class_prototypes.pt"),
+    )
+
+    # 4. Run Temperature-Scaled Cosine Similarity Inference on Test Set
+    print("Running similarity inference on test set...", flush=True)
+    all_y_true, all_y_pred, records = [], [], []
+    image_idx = 0
+
+    with torch.no_grad():
+        for imgs, labels in test_loader:
+            imgs = imgs.to(DEVICE)
+            feats = backbone(imgs)
+            if isinstance(feats, tuple):
+                feats = feats[0]
+            feats = feats / feats.norm(p=2, dim=-1, keepdim=True)
+
+            # Cosine similarity scaled by temperature
+            sims = torch.mm(feats, proto_matrix.T) / TEMPERATURE
+            probs = torch.softmax(sims, dim=1)
+
+            top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
+            _, predicted = probs.max(1)
+
+            all_y_true.extend(labels.cpu().numpy().tolist())
+            all_y_pred.extend(predicted.cpu().numpy().tolist())
+
+            for i in range(imgs.size(0)):
+                true_label = labels[i].item()
+                true_species = species_names[true_label]
+
+                for rank in range(top_probs.size(1)):
+                    pred_label = top_indices[i, rank].item()
+                    confidence = top_probs[i, rank].item()
+                    records.append({
+                        "image_idx": image_idx,
+                        "true_species": true_species,
+                        "rank": rank + 1,
+                        "pred_species": species_names[pred_label],
+                        "confidence": confidence,
+                        "confidence_gain": confidence - baseline_prob,
+                        "is_correct": int(pred_label == true_label),
+                    })
+                image_idx += 1
+
+    # 5. Generate and export all 5 analytical reports
+    generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=OUTPUT_DIR,
+        model_title="DINOv2 (ViT-L/14) Latent Prototype Similarity",
+        gain_threshold=GAIN_THRESHOLD
+    )
 
 
 if __name__ == "__main__":
