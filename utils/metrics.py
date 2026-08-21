@@ -16,7 +16,7 @@ def generate_experiment_reports(
     train_real,
     output_dir,
     model_title="Model",
-    gain_threshold=0.25
+    gain_threshold=0.1
 ):
     os.makedirs(output_dir, exist_ok=True)
 

@@ -35,7 +35,7 @@ np.random.seed(SEED)
 torch.manual_seed(SEED)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 
-GAIN_THRESHOLD = 0.25
+GAIN_THRESHOLD = 0.1
 TEMPERATURE = 0.07  # Calibrates raw cosine similarities into sharp softmax distributions
 
 
