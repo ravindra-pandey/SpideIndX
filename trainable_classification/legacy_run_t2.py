@@ -23,7 +23,7 @@ from utils.metrics import generate_experiment_reports
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 # --- PATH CONFIGURATION ---
-BASE_PATH = "/content/drive/MyDrive/spidex-dataset"
+BASE_PATH = "/content/spidex-dataset"
 REPORTS_ROOT = "/content/drive/MyDrive/spidex-reports"
 OUTPUT_DIR = os.path.join(REPORTS_ROOT, "legacy_t2_resnet50")
 os.makedirs(OUTPUT_DIR, exist_ok=True)

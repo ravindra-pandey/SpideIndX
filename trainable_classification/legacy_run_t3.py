@@ -15,7 +15,7 @@ from utils.dataset import load_dataset_splits, DorsalSpiderDataset, ResizeWithPa
 from utils.metrics import generate_experiment_reports
 
 # --- PATHS & CONFIGURATION ---
-BASE_PATH = "/content/drive/MyDrive/spidex-dataset"
+BASE_PATH = "/content/spidex-dataset"
 REPORTS_ROOT = "/content/drive/MyDrive/spidex-reports"
 OUTPUT_DIR = os.path.join(REPORTS_ROOT, "legacy_resnet50")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
