@@ -56,21 +56,21 @@ def generate_experiment_reports(
 
     # 4. Table 1 (Image-Wise Analysis)
     top1_df["Sl.No"] = np.arange(1, len(top1_df) + 1)
-    top1_df["Prediction Possible? (Gain > 0.25)"] = top1_df["confidence_gain"].apply(
+    top1_df[f"Prediction Possible? (Gain > {gain_threshold})"] = top1_df["confidence_gain"].apply(
         lambda x: "Yes" if x > gain_threshold else "No"
     )
     top1_df["Prediction Correct?"] = top1_df["is_correct"].apply(
         lambda x: "Yes" if x == 1 else "No"
     )
     top1_df.loc[
-        top1_df["Prediction Possible? (Gain > 0.25)"] == "No",
+        top1_df[f"Prediction Possible? (Gain > {gain_threshold})"] == "No",
         "Prediction Correct?"
     ] = "NA"
 
     table1 = top1_df[[
-        "Sl.No", "true_species", "Prediction Possible? (Gain > 0.25)", "Prediction Correct?"
+        "Sl.No", "true_species", f"Prediction Possible? (Gain > {gain_threshold})", "Prediction Correct?"
     ]].copy()
-    table1.columns = ["Sl.No", "Species", "Prediction Possible? (Gain > 0.25)", "Prediction Correct?"]
+    table1.columns = ["Sl.No", "Species", f"Prediction Possible? (Gain > {gain_threshold})", "Prediction Correct?"]
     table1.to_csv(os.path.join(output_dir, "table1_imagewise_analysis.csv"), index=False)
 
     # 5. Table 2 (Species-Wise Summary)
@@ -79,10 +79,10 @@ def generate_experiment_reports(
 
     for species, group in top1_df.groupby("true_species"):
         total_test = len(group)
-        possible_count = (group["Prediction Possible? (Gain > 0.25)"] == "Yes").sum()
+        possible_count = (group[f"Prediction Possible? (Gain > {gain_threshold})"] == "Yes").sum()
         possible_pct = round(possible_count / total_test, 4)
 
-        possible_group = group[group["Prediction Possible? (Gain > 0.25)"] == "Yes"]
+        possible_group = group[group[f"Prediction Possible? (Gain > {gain_threshold})"] == "Yes"]
         if len(possible_group) > 0:
             accuracy = round((possible_group["Prediction Correct?"] == "Yes").sum() / len(possible_group), 4)
         else:
