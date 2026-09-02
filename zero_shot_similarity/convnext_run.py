@@ -20,7 +20,7 @@ from utils.metrics import generate_experiment_reports
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-BASE_PATH = "/content/spidex-dataset"
+BASE_PATH = "/Spidex/Data_Cleaned/"
 REPORTS_ROOT = "/content/drive/MyDrive/spidex-reports"
 OUTPUT_DIR = os.path.join(REPORTS_ROOT, "convnext_latent")
 os.makedirs(OUTPUT_DIR, exist_ok=True)
