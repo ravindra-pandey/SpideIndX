@@ -22,7 +22,7 @@ ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 # --- PATH CONFIGURATION ---
 # Read from fast local Colab NVMe disk
-BASE_PATH = "/Spidex/Data_Cleaned/"
+BASE_PATH = "/content/spidex-dataset"
 
 # Persist all output reports back to Google Drive
 REPORTS_ROOT = "/content/drive/MyDrive/spidex-reports"

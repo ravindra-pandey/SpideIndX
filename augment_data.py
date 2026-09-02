@@ -9,7 +9,7 @@ from torchvision import transforms
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 # --- PATH CONFIGURATION ---
-BASE_PATH = "/Spidex/Data_Cleaned/"
+BASE_PATH = "/content/spidex-dataset"
 
 ORIGINAL_DATASET_PATH = os.path.join(BASE_PATH, "original_dataset")
 
