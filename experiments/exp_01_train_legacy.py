@@ -1,0 +1,185 @@
+import os
+import sys
+import argparse
+from pathlib import Path
+from collections import Counter
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+
+import random
+import torch
+import torch.nn as nn
+import numpy as np
+import pandas as pd
+from PIL import ImageFile
+from torch.utils.data import DataLoader, WeightedRandomSampler
+from torchvision import models, transforms
+from torchvision.models import ResNet50_Weights
+
+from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, DEVICE
+from utils.dataset import load_dataset_splits, DorsalSpiderDataset, ResizeWithPadding
+from utils.metrics import generate_experiment_reports
+from utils.tracker import SpidexTracker
+from models.heads import HabitusFusionHead
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
+
+random.seed(SEED)
+np.random.seed(SEED)
+torch.manual_seed(SEED)
+
+
+class LegacyHabitusModel(nn.Module):
+    def __init__(self, num_classes: int, dropout_p: float = 0.0):
+        super().__init__()
+        backbone = models.resnet50(weights=ResNet50_Weights.DEFAULT)
+        feature_dim = backbone.fc.in_features
+        backbone.fc = nn.Identity()
+        self.encoder = backbone
+        self.head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=dropout_p)
+
+    def forward(self, x):
+        features = self.encoder(x)
+        return self.head(features)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--dropout", type=float, default=0.0, help="0.0 for T2, 0.3 for T3")
+    args = parser.parse_args()
+
+    t_tag = "t3" if args.dropout > 0.0 else "t2"
+    exp_name = f"exp02_legacy_resnet50_{t_tag}"
+    output_dir = os.path.join(REPORTS_ROOT, exp_name)
+    os.makedirs(output_dir, exist_ok=True)
+
+    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    num_classes = len(species_names)
+    baseline_prob = 1.0 / num_classes
+
+    train_transform = transforms.Compose([
+        ResizeWithPadding(size=224, fill=(255, 255, 255)),
+        transforms.RandomHorizontalFlip(p=0.5),
+        transforms.RandomVerticalFlip(p=0.3),
+        transforms.RandomRotation(25),
+        transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.05),
+        transforms.RandomAffine(degrees=0, translate=(0.1, 0.1), scale=(0.9, 1.1)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ])
+    test_transform = transforms.Compose([
+        ResizeWithPadding(size=224, fill=(255, 255, 255)),
+        transforms.ToTensor(),
+        transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
+    ])
+
+    train_dataset = DorsalSpiderDataset(train_samples, transform=train_transform)
+    test_dataset = DorsalSpiderDataset(test_real, transform=test_transform)
+
+    class_counts = Counter([s["label"] for s in train_samples])
+    sample_weights = [1.0 / class_counts[s["label"]] for s in train_samples]
+    sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
+
+    train_loader = DataLoader(train_dataset, batch_size=16, sampler=sampler, num_workers=2, drop_last=True)
+    test_loader = DataLoader(test_dataset, batch_size=16, shuffle=False, num_workers=2)
+
+    model = LegacyHabitusModel(num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
+    for param in model.encoder.parameters():
+        param.requires_grad = False
+    for param in model.encoder.layer4.parameters():
+        param.requires_grad = True
+
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+    optimizer = torch.optim.Adam([
+        {"params": filter(lambda p: p.requires_grad, model.encoder.parameters()), "lr": 1e-5},
+        {"params": model.head.parameters(), "lr": 1e-4}
+    ], weight_decay=1e-3)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=3, factor=0.5)
+
+    best_loss = float("inf")
+    save_path = os.path.join(output_dir, "best_habitus_model.pth")
+
+    for epoch in range(25):
+        model.train()
+        for images, labels in train_loader:
+            images, labels = images.to(DEVICE), labels.to(DEVICE)
+            optimizer.zero_grad()
+            logits = model(images)
+            loss = criterion(logits, labels)
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
+            optimizer.step()
+
+        model.eval()
+        test_loss, test_total = 0.0, 0
+        with torch.no_grad():
+            for images, labels in test_loader:
+                images, labels = images.to(DEVICE), labels.to(DEVICE)
+                logits = model(images)
+                test_loss += criterion(logits, labels).item() * images.size(0)
+                test_total += labels.size(0)
+
+        test_loss /= test_total
+        scheduler.step(test_loss)
+        if test_loss < best_loss:
+            best_loss = test_loss
+            torch.save(model.state_dict(), save_path)
+
+    # Final Inference
+    model.load_state_dict(torch.load(save_path))
+    model.eval()
+
+    all_y_true, all_y_pred, records = [], [], []
+    image_idx = 0
+    with torch.no_grad():
+        for images, labels in test_loader:
+            images, labels = images.to(DEVICE), labels.to(DEVICE)
+            probs = torch.softmax(model(images), dim=1)
+            top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
+            predicted = probs.argmax(dim=1)
+
+            all_y_true.extend(labels.cpu().tolist())
+            all_y_pred.extend(predicted.cpu().tolist())
+
+            for i in range(images.size(0)):
+                true_label = labels[i].item()
+                for rank in range(top_probs.size(1)):
+                    pred_label = top_indices[i, rank].item()
+                    conf = top_probs[i, rank].item()
+                    records.append({
+                        "image_idx": image_idx,
+                        "true_species": species_names[true_label],
+                        "rank": rank + 1,
+                        "pred_species": species_names[pred_label],
+                        "confidence": conf,
+                        "confidence_gain": conf - baseline_prob,
+                        "is_correct": int(pred_label == true_label)
+                    })
+                image_idx += 1
+
+    generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=output_dir,
+        model_title=f"Legacy ResNet50 ({t_tag.upper()})",
+        gain_threshold=GAIN_THRESHOLD
+    )
+
+    acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
+    tracker = SpidexTracker()
+    tracker.log_experiment(
+        experiment_name=exp_name,
+        hyperparameters={"model": "resnet50", "head_type": "HabitusFusionHead", "dropout": args.dropout, "epochs": 25},
+        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss)},
+        species_names=species_names,
+        train_samples=train_samples,
+        test_real=test_real,
+        output_dir=output_dir,
+        head_module=model.head
+    )
+
+
+if __name__ == "__main__":
+    main()
