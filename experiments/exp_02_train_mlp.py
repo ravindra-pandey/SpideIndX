@@ -47,7 +47,7 @@ def main():
     parser.add_argument("--dropout", type=float, default=0.4)
     args = parser.parse_args()
 
-    exp_name = f"exp02_train_{args.model}_twolayer_mlp_size{args.input_size}"
+    exp_name = f"exp02_train_{args.model}_twolayer_mlp_size{args.input_size}_dim{args.hidden_dim}_dropout{args.dropout}"
     output_dir = os.path.join(REPORTS_ROOT, exp_name)
     os.makedirs(output_dir, exist_ok=True)
 
