@@ -22,7 +22,7 @@ from utils.dataset import load_dataset_splits, DorsalSpiderDataset
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
-from models.heads import HabitusFusionMLPHead
+from models.heads import HabitusFusionHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
