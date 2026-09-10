@@ -95,7 +95,7 @@ def main():
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=BATCH_SIZE, shuffle=False)
 
     # 4. Instantiate Head, Optimizer & Criterion
-    head = HabitusFusionMLPHead(in_features=feature_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
+    head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     optimizer = torch.optim.AdamW(head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
