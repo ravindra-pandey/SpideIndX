@@ -6,7 +6,8 @@ from pathlib import Path
 from collections import Counter
 
 # Ensure project root (Spidex/) is in sys.path
-sys.path.append(str(Path(__file__).resolve().parents[2]))
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+
 
 import random
 import torch
