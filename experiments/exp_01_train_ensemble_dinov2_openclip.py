@@ -22,13 +22,11 @@ from models.heads import LinearProbeHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-EXP_NAME = "exp03_dinov2_probe_openclip_latent_ensemble"
-OUTPUT_DIR = os.path.join(REPORTS_ROOT, EXP_NAME)
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
+MLFLOW_EXP_NAME = "03_Multi_Paradigm_Ensembles"
 
 def extract_features(extract_fn, dataset):
     loader = DataLoader(dataset, batch_size=16, shuffle=False, num_workers=2)
@@ -41,11 +39,10 @@ def extract_features(extract_fn, dataset):
             labels_list.append(lbls)
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
-
 def main():
     print(f"\n=======================================================")
+    print(f"Experiment: {MLFLOW_EXP_NAME}")
     print(f"Running Ensemble: DINOv2 Probe + OpenCLIP Prototypes")
-    print(f"Output Directory: {OUTPUT_DIR}")
     print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
@@ -62,16 +59,17 @@ def main():
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=16, sampler=sampler)
-
+    
     crit = nn.CrossEntropyLoss(label_smoothing=0.05)
     opt = torch.optim.AdamW(dino_head.parameters(), lr=1e-3, weight_decay=1e-2)
+    
     for _ in range(50):
         dino_head.train()
         for f, l in dino_loader:
             opt.zero_grad()
             crit(dino_head(f.to(DEVICE)), l.to(DEVICE)).backward()
             opt.step()
-
+            
     dino_head.eval()
     with torch.no_grad():
         dino_probs = torch.softmax(dino_head(X_test_dino.to(DEVICE)), dim=1).cpu()
@@ -93,11 +91,12 @@ def main():
 
     with torch.no_grad():
         sims = torch.mm(X_test_clip, proto_matrix.T) / TEMPERATURE
-        clip_probs = torch.softmax(sims, dim=1)
+        clip_probs = torch.softmax(sims, dim=1).cpu()
 
     # Late-Fusion Soft-Voting Grid Sweep
     y_true_np = y_test_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
+    
     for a in np.linspace(0.0, 1.0, 11):
         blended = a * dino_probs + (1.0 - a) * clip_probs
         acc = (blended.argmax(dim=1).numpy() == y_true_np).mean()
@@ -108,6 +107,13 @@ def main():
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
     all_y_true = y_true_np.tolist()
+    
+    # MLflow Run Naming (Dynamic after optimal alpha is found)
+    run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}"
+    output_dir = os.path.join(REPORTS_ROOT, run_name)
+    os.makedirs(output_dir, exist_ok=True)
+    
+    print(f">>> Optimal Alpha: {best_alpha:.2f} | Output: {output_dir}")
 
     records = []
     top_probs, top_indices = torch.topk(final_probs, k=min(5, num_classes), dim=1)
@@ -127,33 +133,23 @@ def main():
             })
 
     generate_experiment_reports(
-        records_df=pd.DataFrame(records),
-        all_y_true=all_y_true,
-        all_y_pred=all_y_pred,
-        species_names=species_names,
-        train_real=train_real,
-        output_dir=OUTPUT_DIR,
-        model_title=f"Ensemble DINOv2 Probe + OpenCLIP (Alpha={best_alpha:.2f})",
-        gain_threshold=GAIN_THRESHOLD
+        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
+        species_names=species_names, train_real=train_real, output_dir=output_dir,
+        model_title=f"Ensemble DINOv2 Probe + OpenCLIP (Alpha={best_alpha:.2f})", gain_threshold=GAIN_THRESHOLD
     )
 
-    tracker = SpidexTracker()
+    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
     tracker.log_experiment(
-        experiment_name=EXP_NAME,
+        run_name=run_name,
         hyperparameters={
-            "ensemble_type": "late_fusion_soft_voting",
-            "model_1": "dinov2_vitl14_linear_probe",
-            "model_2": "openclip_vith14_latent_prototypes",
+            "stream1_model": "dinov2_vitl14_linear_probe",
+            "stream2_model": "openclip_vith14_latent_prototypes",
             "optimal_alpha": float(best_alpha)
         },
-        metrics={"test_accuracy": float(best_acc)},
-        species_names=species_names,
-        train_samples=train_samples,
-        test_real=test_real,
-        output_dir=OUTPUT_DIR,
-        head_module=dino_head
+        metrics={"test_accuracy": float(best_acc), "test_samples": len(test_real)},
+        species_names=species_names, train_samples=train_samples, test_real=test_real, 
+        output_dir=output_dir, head_module=dino_head
     )
-
 
 if __name__ == "__main__":
     main()

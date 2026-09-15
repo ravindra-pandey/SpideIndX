@@ -3,6 +3,7 @@ import sys
 import argparse
 from pathlib import Path
 from collections import Counter
+
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -26,6 +27,7 @@ random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
+MLFLOW_EXP_NAME = "02_Supervised_Head_Probing"
 
 def extract_features(extract_fn, dataset):
     loader = DataLoader(dataset, batch_size=16, shuffle=False, num_workers=2)
@@ -38,7 +40,6 @@ def extract_features(extract_fn, dataset):
             labels_list.append(lbls)
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="dinov2", choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
@@ -46,17 +47,22 @@ def main():
     parser.add_argument("--hidden_dim", type=int, default=256)
     parser.add_argument("--dropout", type=float, default=0.4)
     args = parser.parse_args()
-
-    exp_name = f"exp02_train_{args.model}_twolayer_mlp_size{args.input_size}_dim{args.hidden_dim}_dropout{args.dropout}"
-    output_dir = os.path.join(REPORTS_ROOT, exp_name)
+    
+    run_name = f"probe_{args.model}_TwoLayerMLPHead_dim{args.hidden_dim}_drop{args.dropout}"
+    output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
+
+    print(f"\n=======================================================")
+    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Run: {run_name}")
+    print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
     extract_fn, eval_transform, feature_dim = get_backbone(args.model, input_size=args.input_size, device=DEVICE)
-
+    
     print(f"Extracting features for {args.model}...")
     X_train, y_train = extract_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform))
     X_test, y_test = extract_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform))
@@ -64,7 +70,6 @@ def main():
     class_counts = Counter(y_train.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=16, sampler=sampler, drop_last=True)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=16, shuffle=False)
 
@@ -76,8 +81,11 @@ def main():
     best_loss = float("inf")
     save_path = os.path.join(output_dir, "best_twolayer_head.pth")
 
+    train_loss_history, val_loss_history = [], []
+
     for epoch in range(50):
         head.train()
+        train_loss = 0.0
         for feats, labels in train_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
             optimizer.zero_grad()
@@ -85,6 +93,9 @@ def main():
             loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
+            train_loss += loss.item() * feats.size(0)
+            
+        avg_train_loss = train_loss / len(X_train)
 
         head.eval()
         val_loss, val_total = 0.0, 0
@@ -93,16 +104,20 @@ def main():
                 feats, labels = feats.to(DEVICE), labels.to(DEVICE)
                 val_loss += criterion(head(feats), labels).item() * feats.size(0)
                 val_total += labels.size(0)
+                
+        avg_val_loss = val_loss / val_total
+        
+        train_loss_history.append(avg_train_loss)
+        val_loss_history.append(avg_val_loss)
 
-        val_loss /= val_total
-        scheduler.step(val_loss)
-        if val_loss < best_loss:
-            best_loss = val_loss
+        scheduler.step(avg_val_loss)
+        if avg_val_loss < best_loss:
+            best_loss = avg_val_loss
             torch.save(head.state_dict(), save_path)
 
     head.load_state_dict(torch.load(save_path))
     head.eval()
-
+    
     all_y_true, all_y_pred, records = [], [], []
     image_idx = 0
     with torch.no_grad():
@@ -111,7 +126,6 @@ def main():
             probs = torch.softmax(head(feats), dim=1)
             top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
             predicted = probs.argmax(dim=1)
-
             all_y_true.extend(labels.tolist())
             all_y_pred.extend(predicted.cpu().tolist())
 
@@ -132,29 +146,30 @@ def main():
                 image_idx += 1
 
     generate_experiment_reports(
-        records_df=pd.DataFrame(records),
-        all_y_true=all_y_true,
-        all_y_pred=all_y_pred,
-        species_names=species_names,
-        train_real=train_real,
-        output_dir=output_dir,
-        model_title=f"{args.model.upper()} - Two-Layer MLP",
-        gain_threshold=GAIN_THRESHOLD
+        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
+        species_names=species_names, train_real=train_real, output_dir=output_dir,
+        model_title=f"{args.model.upper()} Two-Layer MLP", gain_threshold=GAIN_THRESHOLD
     )
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
-    tracker = SpidexTracker()
-    tracker.log_experiment(
-        experiment_name=exp_name,
-        hyperparameters={"model": args.model, "head_type": "TwoLayerMLPHead", "hidden_dim": args.hidden_dim, "dropout": args.dropout, "input_size": args.input_size, "lr": 1e-3, "weight_decay": 1e-2, "epochs": 50},
-        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss)},
-        species_names=species_names,
-        train_samples=train_samples,
-        test_real=test_real,
-        output_dir=output_dir,
-        head_module=head
-    )
 
+    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker.log_experiment(
+        run_name=run_name,
+        hyperparameters={
+            "backbone": args.model,
+            "hidden_dim": args.hidden_dim, 
+            "dropout": args.dropout, 
+            "input_size": args.input_size, 
+            "lr": 1e-3, 
+            "weight_decay": 1e-2, 
+            "epochs": 50
+        },
+        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
+        species_names=species_names, train_samples=train_samples, test_real=test_real, 
+        output_dir=output_dir, head_module=head,
+        epoch_metrics={"train_loss": train_loss_history, "val_loss": val_loss_history}
+    )
 
 if __name__ == "__main__":
     main()

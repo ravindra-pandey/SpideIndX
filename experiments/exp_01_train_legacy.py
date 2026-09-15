@@ -3,6 +3,7 @@ import sys
 import argparse
 from pathlib import Path
 from collections import Counter
+
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -27,6 +28,7 @@ random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
+MLFLOW_EXP_NAME = "02_Supervised_Head_Probing"
 
 class LegacyHabitusModel(nn.Module):
     def __init__(self, num_classes: int, dropout_p: float = 0.0):
@@ -41,16 +43,19 @@ class LegacyHabitusModel(nn.Module):
         features = self.encoder(x)
         return self.head(features)
 
-
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dropout", type=float, default=0.0, help="0.0 for T2, 0.3 for T3")
     args = parser.parse_args()
 
-    t_tag = "t3" if args.dropout > 0.0 else "t2"
-    exp_name = f"exp02_legacy_resnet50_{t_tag}"
-    output_dir = os.path.join(REPORTS_ROOT, exp_name)
+    run_name = f"probe_resnet50_HabitusFusionHead_drop{args.dropout}"
+    output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
+
+    print(f"\n=======================================================")
+    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Run: {run_name}")
+    print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
@@ -78,7 +83,7 @@ def main():
     class_counts = Counter([s["label"] for s in train_samples])
     sample_weights = [1.0 / class_counts[s["label"]] for s in train_samples]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-
+    
     train_loader = DataLoader(train_dataset, batch_size=16, sampler=sampler, num_workers=2, drop_last=True)
     test_loader = DataLoader(test_dataset, batch_size=16, shuffle=False, num_workers=2)
 
@@ -98,8 +103,11 @@ def main():
     best_loss = float("inf")
     save_path = os.path.join(output_dir, "best_habitus_model.pth")
 
+    train_loss_history, val_loss_history = [], []
+
     for epoch in range(25):
         model.train()
+        train_loss = 0.0
         for images, labels in train_loader:
             images, labels = images.to(DEVICE), labels.to(DEVICE)
             optimizer.zero_grad()
@@ -108,26 +116,31 @@ def main():
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=5.0)
             optimizer.step()
+            train_loss += loss.item() * images.size(0)
+            
+        avg_train_loss = train_loss / len(train_dataset)
 
         model.eval()
-        test_loss, test_total = 0.0, 0
+        val_loss, val_total = 0.0, 0
         with torch.no_grad():
             for images, labels in test_loader:
                 images, labels = images.to(DEVICE), labels.to(DEVICE)
                 logits = model(images)
-                test_loss += criterion(logits, labels).item() * images.size(0)
-                test_total += labels.size(0)
+                val_loss += criterion(logits, labels).item() * images.size(0)
+                val_total += labels.size(0)
+                
+        avg_val_loss = val_loss / val_total
+        
+        train_loss_history.append(avg_train_loss)
+        val_loss_history.append(avg_val_loss)
 
-        test_loss /= test_total
-        scheduler.step(test_loss)
-        if test_loss < best_loss:
-            best_loss = test_loss
+        scheduler.step(avg_val_loss)
+        if avg_val_loss < best_loss:
+            best_loss = avg_val_loss
             torch.save(model.state_dict(), save_path)
 
-    # Final Inference
     model.load_state_dict(torch.load(save_path))
     model.eval()
-
     all_y_true, all_y_pred, records = [], [], []
     image_idx = 0
     with torch.no_grad():
@@ -136,7 +149,6 @@ def main():
             probs = torch.softmax(model(images), dim=1)
             top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
             predicted = probs.argmax(dim=1)
-
             all_y_true.extend(labels.cpu().tolist())
             all_y_pred.extend(predicted.cpu().tolist())
 
@@ -157,29 +169,22 @@ def main():
                 image_idx += 1
 
     generate_experiment_reports(
-        records_df=pd.DataFrame(records),
-        all_y_true=all_y_true,
-        all_y_pred=all_y_pred,
-        species_names=species_names,
-        train_real=train_real,
-        output_dir=output_dir,
-        model_title=f"Legacy ResNet50 ({t_tag.upper()})",
-        gain_threshold=GAIN_THRESHOLD
+        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
+        species_names=species_names, train_real=train_real, output_dir=output_dir,
+        model_title=f"Legacy ResNet50 (drop={args.dropout})", gain_threshold=GAIN_THRESHOLD
     )
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
-    tracker = SpidexTracker()
-    tracker.log_experiment(
-        experiment_name=exp_name,
-        hyperparameters={"model": "resnet50", "head_type": "HabitusFusionHead", "dropout": args.dropout, "epochs": 25},
-        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss)},
-        species_names=species_names,
-        train_samples=train_samples,
-        test_real=test_real,
-        output_dir=output_dir,
-        head_module=model.head
-    )
 
+    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker.log_experiment(
+        run_name=run_name,
+        hyperparameters={"backbone": "resnet50", "dropout": args.dropout, "epochs": 25},
+        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
+        species_names=species_names, train_samples=train_samples, test_real=test_real, 
+        output_dir=output_dir, head_module=model.head,
+        epoch_metrics={"train_loss": train_loss_history, "val_loss": val_loss_history}
+    )
 
 if __name__ == "__main__":
     main()

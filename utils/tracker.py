@@ -7,15 +7,15 @@ import torch.nn as nn
 import mlflow
 import mlflow.data
 from mlflow.data.pandas_dataset import from_pandas
-from config.settings import MLFLOW_TRACKING_DIR, MLFLOW_EXPERIMENT_NAME
 
+from config.settings import MLFLOW_TRACKING_DIR
 
 class SpidexTracker:
-    def __init__(self):
+    def __init__(self, experiment_name: str):
         Path(MLFLOW_TRACKING_DIR).mkdir(parents=True, exist_ok=True)
         db_path = os.path.join(MLFLOW_TRACKING_DIR, "mlflow.db")
         mlflow.set_tracking_uri(f"sqlite:///{db_path}")
-        mlflow.set_experiment(MLFLOW_EXPERIMENT_NAME)
+        mlflow.set_experiment(experiment_name)
 
     @staticmethod
     def _get_dataset_hash(train_samples, test_real):
@@ -24,19 +24,18 @@ class SpidexTracker:
 
     def log_experiment(
         self,
-        experiment_name: str,
+        run_name: str,
         hyperparameters: dict,
         metrics: dict,
         species_names: list,
         train_samples: list,
         test_real: list,
         output_dir: str,
-        head_module: nn.Module = None
+        head_module: nn.Module = None,
+        epoch_metrics: dict = None
     ):
         os.makedirs(output_dir, exist_ok=True)
 
-        # 1. Build architecture and shapes summary
-        head_info = {}
         if head_module is not None:
             head_info = {
                 "head_class": head_module.__class__.__name__,
@@ -52,9 +51,8 @@ class SpidexTracker:
                 "architecture_repr": "Cosine similarity to class mean prototype"
             }
 
-        # 2. Save metadata JSON locally in the experiment's folder
         metadata = {
-            "experiment_name": experiment_name,
+            "run_name": run_name,
             "head_details": head_info,
             "hyperparameters": hyperparameters,
             "metrics": metrics,
@@ -63,34 +61,34 @@ class SpidexTracker:
             "train_samples_count": len(train_samples),
             "test_samples_count": len(test_real)
         }
+        
         meta_filepath = os.path.join(output_dir, "architecture_and_hyperparameters.json")
         with open(meta_filepath, "w") as f:
             json.dump(metadata, f, indent=2)
 
-        # 3. Log to MLflow
-        with mlflow.start_run(run_name=experiment_name):
+        with mlflow.start_run(run_name=run_name):
             d_hash = self._get_dataset_hash(train_samples, test_real)
             mlflow.set_tag("dataset_version_hash", d_hash)
-            mlflow.set_tag("experiment_name", experiment_name)
             mlflow.set_tag("head_name", head_info["head_class"])
 
-            # Log class details
             mlflow.log_param("num_classes", len(species_names))
             mlflow.log_text("\n".join(species_names), "metadata/species_list.txt")
 
-            # Log dataset inputs
             train_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in train_samples])
             test_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in test_real])
             mlflow.log_input(from_pandas(train_df, name="train_split", targets="species"), context="training")
             mlflow.log_input(from_pandas(test_df, name="test_split", targets="species"), context="testing")
 
-            # Log parameters, shapes, and metrics
             mlflow.log_params(hyperparameters)
             mlflow.log_param("trainable_params", head_info["total_trainable_params"])
             mlflow.log_metrics(metrics)
 
-            # Upload the entire output folder as MLflow artifacts
+            if epoch_metrics:
+                for metric_name, values in epoch_metrics.items():
+                    for step, val in enumerate(values):
+                        mlflow.log_metric(metric_name, val, step=step)
+
             mlflow.log_artifacts(output_dir)
 
         print(f"[Tracker] Saved metadata to: {meta_filepath}")
-        print(f"[Tracker] Logged run '{experiment_name}' to central MLflow.")
+        print(f"[Tracker] Logged run '{run_name}' to central MLflow.")
