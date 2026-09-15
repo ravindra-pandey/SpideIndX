@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class LinearProbeHead(nn.Module):
@@ -28,6 +29,52 @@ class TwoLayerMLPHead(nn.Module):
     def forward(self, x):
         x = x / x.norm(p=2, dim=-1, keepdim=True)
         return self.net(x)
+class CosinePrototypeHead(nn.Module):
+    """
+    Learnable metric-learning head. 
+    Classifies by measuring cosine distance to learnable class centroids.
+    """
+    def __init__(self, in_features: int, num_classes: int, scale: float = 15.0):
+        super().__init__()
+        # Initialize prototypes (centroids) for each class
+        self.prototypes = nn.Parameter(torch.randn(num_classes, in_features))
+        nn.init.xavier_uniform_(self.prototypes)
+        # Temperature/scale factor to spread the softmax distribution
+        self.scale = scale
+
+    def forward(self, x):
+        # L2 normalize both the input features and the learned prototypes
+        x_norm = F.normalize(x, p=2, dim=-1)
+        p_norm = F.normalize(self.prototypes, p=2, dim=-1)
+        
+        # Cosine similarity matrix [-1, 1] scaled up for cross-entropy
+        return torch.matmul(x_norm, p_norm.T) * self.scale
+    
+class MultiDropoutProbe(nn.Module):
+    """
+    Robust linear probe that averages predictions across multiple dropout masks
+    to prevent co-adaptation to small training sets.
+    """
+    def __init__(self, in_features: int, num_classes: int, num_samples: int = 5, drop_p: float = 0.5):
+        super().__init__()
+        self.fc = nn.Linear(in_features, num_classes)
+        self.num_samples = num_samples
+        self.dropout = nn.Dropout(p=drop_p)
+
+    def forward(self, x):
+        # Always normalize backbone features first
+        x_norm = F.normalize(x, p=2, dim=-1)
+        
+        if self.training:
+            # Generate N different dropout masks for the same batch
+            logits = torch.stack([
+                self.fc(self.dropout(x_norm)) for _ in range(self.num_samples)
+            ])
+            # Average the logits across the sample dimension
+            return torch.mean(logits, dim=0)
+        else:
+            # Standard inference (dropout disabled)
+            return self.fc(x_norm)
 
 
 class HabitusFusionHead(nn.Module):

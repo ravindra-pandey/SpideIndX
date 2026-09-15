@@ -19,7 +19,9 @@ from utils.dataset import load_dataset_splits, DorsalSpiderDataset
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
-from models.heads import HabitusFusionHead
+
+# Dynamically import all available heads
+from models.heads import HabitusFusionHead, CosinePrototypeHead, MultiDropoutProbe
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -49,25 +51,41 @@ def extract_cached_features(extract_fn, dataset):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, required=True, choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
+    parser.add_argument("--head", type=str, default="habitus", choices=["habitus", "cosine", "multidropout"], help="Select the classification head to train.")
     args = parser.parse_args()
 
     model_name = args.model.lower()
     
-    run_name = f"probe_{model_name}_HabitusFusionHead_drop{DROPOUT_RATE}"
+    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    num_classes = len(species_names)
+    baseline_prob = 1.0 / num_classes
+
+    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=INPUT_SIZE, device=DEVICE)
+
+    # 1. Dynamically initialize the selected head
+    if args.head == "habitus":
+        head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
+    elif args.head == "cosine":
+        head = CosinePrototypeHead(in_features=feature_dim, num_classes=num_classes).to(DEVICE)
+    elif args.head == "multidropout":
+        head = MultiDropoutProbe(in_features=feature_dim, num_classes=num_classes, drop_p=DROPOUT_RATE).to(DEVICE)
+
+    # Build an accurate run name based on the selected class
+    head_class_name = head.__class__.__name__
+    if args.head == "cosine":
+        run_name = f"probe_{model_name}_{head_class_name}"
+    else:
+        run_name = f"probe_{model_name}_{head_class_name}_drop{DROPOUT_RATE}"
+
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n=======================================================")
     print(f"Experiment: {MLFLOW_EXP_NAME}")
     print(f"Run: {run_name}")
+    print(f"Head Type: {head_class_name}")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
-    num_classes = len(species_names)
-    baseline_prob = 1.0 / num_classes
-
-    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=INPUT_SIZE, device=DEVICE)
-    
     print(f"Extracting frozen latent features for {model_name.upper()}...")
     X_train, y_train = extract_cached_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform))
     X_test, y_test = extract_cached_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform))
@@ -78,17 +96,16 @@ def main():
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=BATCH_SIZE, sampler=sampler, drop_last=True)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=BATCH_SIZE, shuffle=False)
 
-    head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     optimizer = torch.optim.AdamW(head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
 
     best_loss = float("inf")
-    save_path = os.path.join(output_dir, "best_habitus_head.pth")
+    save_path = os.path.join(output_dir, "best_head.pth")
 
     train_loss_history, val_loss_history = [], []
 
-    print("\n--- Training Habitus Fusion Head ---")
+    print(f"\n--- Training {head_class_name} ---")
     for epoch in range(NUM_EPOCHS):
         head.train()
         train_loss = 0.0
@@ -158,7 +175,7 @@ def main():
     generate_experiment_reports(
         records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
         species_names=species_names, train_real=train_real, output_dir=output_dir,
-        model_title=f"{model_name.upper()} Habitus Fusion MLP", gain_threshold=GAIN_THRESHOLD
+        model_title=f"{model_name.upper()} {head_class_name}", gain_threshold=GAIN_THRESHOLD
     )
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
@@ -168,7 +185,8 @@ def main():
         run_name=run_name,
         hyperparameters={
             "backbone": model_name,
-            "dropout": DROPOUT_RATE,
+            "head_type": head_class_name,
+            "dropout": DROPOUT_RATE if args.head != "cosine" else 0.0,
             "lr": LEARNING_RATE,
             "weight_decay": WEIGHT_DECAY,
             "epochs": NUM_EPOCHS,
