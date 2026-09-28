@@ -43,7 +43,7 @@ def extract_features(extract_fn, dataset):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="dinov2", choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
-    parser.add_argument("--input_size", type=int, default=224)
+    parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--hidden_dim", type=int, default=256)
     parser.add_argument("--dropout", type=float, default=0.4)
     args = parser.parse_args()

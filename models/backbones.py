@@ -6,7 +6,7 @@ import open_clip
 from utils.dataset import ResizeWithPadding
 
 
-def get_backbone(model_name: str, input_size: int = 224, device: str = "cuda"):
+def get_backbone(model_name: str, input_size: int = 518, device: str = "cuda"):
     model_name = model_name.lower()
 
     if model_name == "dinov2":

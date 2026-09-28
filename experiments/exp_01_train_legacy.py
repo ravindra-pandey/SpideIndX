@@ -62,7 +62,7 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     train_transform = transforms.Compose([
-        ResizeWithPadding(size=224, fill=(255, 255, 255)),
+        ResizeWithPadding(size=518, fill=(255, 255, 255)),
         transforms.RandomHorizontalFlip(p=0.5),
         transforms.RandomVerticalFlip(p=0.3),
         transforms.RandomRotation(25),
@@ -72,7 +72,7 @@ def main():
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])
     test_transform = transforms.Compose([
-        ResizeWithPadding(size=224, fill=(255, 255, 255)),
+        ResizeWithPadding(size=518, fill=(255, 255, 255)),
         transforms.ToTensor(),
         transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225])
     ])

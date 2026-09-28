@@ -6,7 +6,7 @@ from PIL import Image, ImageOps
 
 def extract_spider_contour(
     image_input,
-    target_size: int = 224,
+    target_size: int = 518,
     pad_fill: tuple = (255, 255, 255),
     invert_contour: bool = True
 ):

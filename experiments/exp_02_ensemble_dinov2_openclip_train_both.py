@@ -110,14 +110,14 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/4] Extracting DINOv2 representations...")
-    dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=224, device=DEVICE)
+    dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=518, device=DEVICE)
     X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf))
     X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf))
     del dino_extract
     torch.cuda.empty_cache()
 
     print("\n[2/4] Extracting OpenCLIP representations...")
-    clip_extract, clip_tf, _ = get_backbone("openclip", input_size=224, device=DEVICE)
+    clip_extract, clip_tf, _ = get_backbone("openclip", input_size=518, device=DEVICE)
     X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf))
     X_test_clip, y_test_clip = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf))
     del clip_extract

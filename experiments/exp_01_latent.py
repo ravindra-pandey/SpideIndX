@@ -26,7 +26,7 @@ torch.manual_seed(SEED)
 
 MLFLOW_EXP_NAME = "01_Non_Parametric_Latent_Prototypes"
 
-def run_latent_experiment(model_name: str, input_size: int = 224):
+def run_latent_experiment(model_name: str, input_size: int = 518):
     run_name = f"proto_{model_name}_size{input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
@@ -126,7 +126,7 @@ def run_latent_experiment(model_name: str, input_size: int = 224):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="dinov2", choices=["all", "dinov2", "openclip", "convnext", "swin", "regnet"])
-    parser.add_argument("--input_size", type=int, default=224)
+    parser.add_argument("--input_size", type=int, default=518)
     args = parser.parse_args()
 
     targets = ["dinov2", "openclip", "convnext", "swin", "regnet"] if args.model == "all" else [args.model]

@@ -25,7 +25,7 @@ from models.heads import HabitusFusionHead, CosinePrototypeHead, MultiDropoutPro
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
-INPUT_SIZE = 224
+INPUT_SIZE = 518
 BATCH_SIZE = 16
 NUM_EPOCHS = 50
 LEARNING_RATE = 1e-4

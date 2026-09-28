@@ -12,7 +12,7 @@ VALID_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
 
 
 class ResizeWithPadding:
-    def __init__(self, size=224, fill=(255, 255, 255)):
+    def __init__(self, size=518, fill=(255, 255, 255)):
         self.size = size
         self.fill = fill
 
@@ -26,7 +26,7 @@ class ResizeWithPadding:
         return new_image
 
 
-def get_eval_transform(size=224):
+def get_eval_transform(size=518):
     return transforms.Compose([
         ResizeWithPadding(size=size, fill=(255, 255, 255)),
         transforms.ToTensor(),

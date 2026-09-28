@@ -58,7 +58,7 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/3] Extracting DINOv2 & Training Habitus Head...")
-    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=224, device=DEVICE)
+    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=518, device=DEVICE)
     X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf))
     X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf))
 
@@ -111,7 +111,7 @@ def main():
         dino_probs = torch.softmax(dino_logits, dim=1).cpu()
 
     print("\n[2/3] Extracting OpenCLIP & Computing Prototypes...")
-    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=224, device=DEVICE)
+    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=518, device=DEVICE)
     X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf))
     X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf))
 
