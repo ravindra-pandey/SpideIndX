@@ -1,8 +1,8 @@
 import os
 import sys
+import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -21,24 +21,12 @@ from models.backbones import get_backbone
 from models.heads import TwoLayerMLPHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
-HIDDEN_DIM = 256
-DROPOUT_P = 0.4
-BATCH_SIZE = 16
-NUM_EPOCHS = 50
-LR = 1e-3
-WEIGHT_DECAY = 1e-2
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "03_Multi_Paradigm_Ensembles"
-OUTPUT_DIR = os.path.join(REPORTS_ROOT, "temp_ensemble_dual_mlp")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-def extract_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=2)
+def extract_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
         for imgs, lbls in loader:
@@ -48,25 +36,25 @@ def extract_features(extract_fn, dataset):
             labels_list.append(lbls)
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
-def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes):
+def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, hidden_dim, dropout_p, lr, weight_decay, epochs, batch_size, output_dir):
     print(f"\n--- Training Two-Layer MLP Head for {model_name.upper()} ---")
     in_features = X_train.size(1)
-    head = TwoLayerMLPHead(in_features, num_classes, hidden_dim=HIDDEN_DIM, dropout_p=DROPOUT_P).to(DEVICE)
+    head = TwoLayerMLPHead(in_features, num_classes, hidden_dim=hidden_dim, dropout_p=dropout_p).to(DEVICE)
     
     class_counts = Counter(y_train.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=BATCH_SIZE, sampler=sampler, drop_last=True)
-    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=BATCH_SIZE, shuffle=False)
+    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler, drop_last=True)
+    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=batch_size, shuffle=False)
     
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
-    optimizer = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
     
     best_loss = float("inf")
-    best_weights_path = os.path.join(OUTPUT_DIR, f"best_{model_name}_mlp.pth")
+    best_weights_path = os.path.join(output_dir, f"best_{model_name}_mlp.pth")
     
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(epochs):
         head.train()
         for feats, labels in train_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
@@ -87,6 +75,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes):
                 
         val_loss /= val_total
         scheduler.step(val_loss)
+
         if val_loss < best_loss:
             best_loss = val_loss
             torch.save(head.state_dict(), best_weights_path)
@@ -100,9 +89,23 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes):
     return head, test_probs, acc
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--hidden_dim", type=int, default=256)
+    parser.add_argument("--dropout", type=float, default=0.4)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=1e-2)
+    parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
+    args = parser.parse_args()
+
+    temp_output_dir = os.path.join(REPORTS_ROOT, "temp_ensemble_dual_mlp")
+    os.makedirs(temp_output_dir, exist_ok=True)
+
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
-    print(f"Dual MLP Ensemble: DINOv2 (Trained MLP) + OpenCLIP (Trained MLP)")
+    print(f"Experiment: {args.exp_name}")
+    print(f"Dual MLP Ensemble: DINOv2 (Trained MLP) + OpenCLIP (Trained MLP) [Size: {args.input_size}]")
     print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
@@ -110,26 +113,33 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/4] Extracting DINOv2 representations...")
-    dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=518, device=DEVICE)
-    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf))
-    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf))
+    dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
+    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
+    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
     del dino_extract
     torch.cuda.empty_cache()
 
     print("\n[2/4] Extracting OpenCLIP representations...")
-    clip_extract, clip_tf, _ = get_backbone("openclip", input_size=518, device=DEVICE)
-    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf))
-    X_test_clip, y_test_clip = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf))
+    clip_extract, clip_tf, _ = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
+    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
+    X_test_clip, y_test_clip = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
     del clip_extract
     torch.cuda.empty_cache()
 
     print("\n[3/4] Training individual MLP heads...")
-    dino_head, dino_probs, dino_acc = train_mlp_stream("dinov2", X_train_dino, y_train_dino, X_test_dino, y_test_dino, num_classes)
-    clip_head, clip_probs, clip_acc = train_mlp_stream("openclip", X_train_clip, y_train_clip, X_test_clip, y_test_clip, num_classes)
+    dino_head, dino_probs, dino_acc = train_mlp_stream(
+        "dinov2", X_train_dino, y_train_dino, X_test_dino, y_test_dino, num_classes,
+        args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
+    )
+    clip_head, clip_probs, clip_acc = train_mlp_stream(
+        "openclip", X_train_clip, y_train_clip, X_test_clip, y_test_clip, num_classes,
+        args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
+    )
 
     print("\n[4/4] Sweeping Ensemble Weights (Alpha)...")
     y_true_np = y_test_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
+
     for a in np.linspace(0.0, 1.0, 11):
         blended = a * dino_probs + (1.0 - a) * clip_probs
         acc = (blended.argmax(dim=1).numpy() == y_true_np).mean()
@@ -137,9 +147,12 @@ def main():
             best_acc = acc
             best_alpha = a
 
-    run_name = f"ensemble_dinov2_mlp_openclip_mlp_alpha{best_alpha:.2f}_518"
+    run_name = f"ensemble_dinov2_mlp_openclip_mlp_alpha{best_alpha:.2f}_size{args.input_size}"
     final_output_dir = os.path.join(REPORTS_ROOT, run_name)
-    os.rename(OUTPUT_DIR, final_output_dir)
+    if os.path.exists(final_output_dir):
+        import shutil
+        shutil.rmtree(final_output_dir)
+    os.rename(temp_output_dir, final_output_dir)
 
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
@@ -147,6 +160,7 @@ def main():
 
     records = []
     top_probs, top_indices = torch.topk(final_probs, k=min(5, num_classes), dim=1)
+
     for i in range(len(test_real)):
         true_label = all_y_true[i]
         for rank in range(top_probs.size(1)):
@@ -168,16 +182,19 @@ def main():
         model_title=f"Ensemble Dual MLP (Alpha={best_alpha:.2f})", gain_threshold=GAIN_THRESHOLD
     )
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
             "stream1_model": "dinov2_vitl14",
             "stream2_model": "openclip_vith14",
             "head_type": "TwoLayerMLPHead",
-            "hidden_dim": HIDDEN_DIM,
-            "dropout": DROPOUT_P,
-            "optimal_alpha": float(best_alpha)
+            "hidden_dim": args.hidden_dim,
+            "dropout": args.dropout,
+            "optimal_alpha": float(best_alpha),
+            "input_size": args.input_size,
+            "epochs": args.epochs,
+            "lr": args.lr
         },
         metrics={
             "test_accuracy": float(best_acc),

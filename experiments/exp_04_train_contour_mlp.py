@@ -3,7 +3,6 @@ import sys
 import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -22,23 +21,14 @@ from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
-BATCH_SIZE = 16
-NUM_EPOCHS = 50
-LEARNING_RATE = 1e-4
-WEIGHT_DECAY = 1e-3
-DROPOUT_RATE = 0.3
-INPUT_SIZE = 518
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "04_Multi_Modal_Contour_Fusion"
-
 class DualStreamSpiderDataset(Dataset):
-    def __init__(self, samples, transform=None):
+    def __init__(self, samples, input_size: int = 518, transform=None):
         self.samples = samples
+        self.input_size = input_size
         self.transform = transform
 
     def __len__(self):
@@ -48,9 +38,8 @@ class DualStreamSpiderDataset(Dataset):
         sample = self.samples[idx]
         raw_pil = Image.open(sample["path"])
         raw_pil = ImageOps.exif_transpose(raw_pil).convert("RGB")
-
         contour_pil = extract_spider_contour(
-            raw_pil, target_size=INPUT_SIZE, pad_fill=(255, 255, 255), invert_contour=True
+            raw_pil, target_size=self.input_size, pad_fill=(255, 255, 255), invert_contour=True
         )
 
         if self.transform:
@@ -103,8 +92,8 @@ class DualStreamFusionHead(nn.Module):
 
         return self.net(fused)
 
-def extract_dual_stream_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=2)
+def extract_dual_stream_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     rgb_list, cnt_list, labels_list = [], [], []
     with torch.no_grad():
         for imgs_rgb, imgs_cnt, lbls in loader:
@@ -119,17 +108,24 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="dinov2", choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
     parser.add_argument("--fusion_mode", type=str, default="concat", choices=["concat", "add", "gated"])
+    parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight_decay", type=float, default=1e-3)
+    parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--exp_name", type=str, default="04_Multi_Modal_Contour_Fusion")
     args = parser.parse_args()
 
     model_name = args.model.lower()
     fusion_mode = args.fusion_mode.lower()
     
-    run_name = f"fusion_{model_name}_{fusion_mode}_size{INPUT_SIZE}_518"
+    run_name = f"fusion_{model_name}_{fusion_mode}_size{args.input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Experiment: {args.exp_name}")
     print(f"Run: {run_name}")
     print(f"=======================================================")
 
@@ -137,16 +133,15 @@ def main():
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
-    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=INPUT_SIZE, device=DEVICE)
+    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=args.input_size, device=DEVICE)
 
     print("Extracting RGB and Contour representations for training split...")
-    train_dataset = DualStreamSpiderDataset(train_samples, transform=eval_transform)
-    X_train_rgb, X_train_cnt, y_train = extract_dual_stream_features(extract_fn, train_dataset)
+    train_dataset = DualStreamSpiderDataset(train_samples, input_size=args.input_size, transform=eval_transform)
+    X_train_rgb, X_train_cnt, y_train = extract_dual_stream_features(extract_fn, train_dataset, batch_size=args.batch_size)
 
     print("Extracting RGB and Contour representations for testing split...")
-    test_dataset = DualStreamSpiderDataset(test_real, transform=eval_transform)
-    X_test_rgb, X_test_cnt, y_test = extract_dual_stream_features(extract_fn, test_dataset)
-
+    test_dataset = DualStreamSpiderDataset(test_real, input_size=args.input_size, transform=eval_transform)
+    X_test_rgb, X_test_cnt, y_test = extract_dual_stream_features(extract_fn, test_dataset, batch_size=args.batch_size)
     del extract_fn
     torch.cuda.empty_cache()
 
@@ -154,12 +149,13 @@ def main():
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
-    train_loader = DataLoader(TensorDataset(X_train_rgb, X_train_cnt, y_train), batch_size=BATCH_SIZE, sampler=sampler, drop_last=True)
-    test_loader = DataLoader(TensorDataset(X_test_rgb, X_test_cnt, y_test), batch_size=BATCH_SIZE, shuffle=False)
+    train_loader = DataLoader(TensorDataset(X_train_rgb, X_train_cnt, y_train), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    test_loader = DataLoader(TensorDataset(X_test_rgb, X_test_cnt, y_test), batch_size=args.batch_size, shuffle=False)
 
-    head = DualStreamFusionHead(in_features=feature_dim, num_classes=num_classes, fusion_mode=fusion_mode, dropout_p=DROPOUT_RATE).to(DEVICE)
+    head = DualStreamFusionHead(in_features=feature_dim, num_classes=num_classes, fusion_mode=fusion_mode, dropout_p=args.dropout).to(DEVICE)
+
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
-    optimizer = torch.optim.AdamW(head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
 
     best_loss = float("inf")
@@ -167,7 +163,7 @@ def main():
 
     train_loss_history, val_loss_history = [], []
 
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(args.epochs):
         head.train()
         train_loss = 0.0
         for f_rgb, f_cnt, labels in train_loader:
@@ -191,11 +187,10 @@ def main():
                 val_total += labels.size(0)
 
         avg_val_loss = val_loss / val_total
-        
         train_loss_history.append(avg_train_loss)
         val_loss_history.append(avg_val_loss)
-        
         scheduler.step(avg_val_loss)
+
         if avg_val_loss < best_loss:
             best_loss = avg_val_loss
             torch.save(head.state_dict(), save_path)
@@ -205,6 +200,7 @@ def main():
 
     all_y_true, all_y_pred, records = [], [], []
     image_idx = 0
+
     with torch.no_grad():
         for f_rgb, f_cnt, labels in test_loader:
             f_rgb, f_cnt = f_rgb.to(DEVICE), f_cnt.to(DEVICE)
@@ -239,15 +235,18 @@ def main():
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
             "backbone": model_name,
             "fusion_mode": fusion_mode,
             "head_type": "DualStreamFusionHead",
-            "dropout": DROPOUT_RATE,
-            "input_size": INPUT_SIZE
+            "dropout": args.dropout,
+            "lr": args.lr,
+            "weight_decay": args.weight_decay,
+            "epochs": args.epochs,
+            "input_size": args.input_size
         },
         metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
         species_names=species_names, train_samples=train_samples, test_real=test_real, 

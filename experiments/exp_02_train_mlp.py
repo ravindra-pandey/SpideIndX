@@ -3,7 +3,6 @@ import sys
 import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -22,15 +21,12 @@ from models.backbones import get_backbone
 from models.heads import TwoLayerMLPHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "02_Supervised_Head_Probing"
-
-def extract_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=16, shuffle=False, num_workers=2)
+def extract_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
         for imgs, lbls in loader:
@@ -46,14 +42,19 @@ def main():
     parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--hidden_dim", type=int, default=256)
     parser.add_argument("--dropout", type=float, default=0.4)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=1e-2)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--exp_name", type=str, default="02_Supervised_Head_Probing")
     args = parser.parse_args()
     
-    run_name = f"probe_{args.model}_TwoLayerMLPHead_dim{args.hidden_dim}_drop{args.dropout}_518"
+    run_name = f"probe_{args.model}_TwoLayerMLPHead_dim{args.hidden_dim}_drop{args.dropout}_size{args.input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Experiment: {args.exp_name}")
     print(f"Run: {run_name}")
     print(f"=======================================================")
 
@@ -64,18 +65,20 @@ def main():
     extract_fn, eval_transform, feature_dim = get_backbone(args.model, input_size=args.input_size, device=DEVICE)
     
     print(f"Extracting features for {args.model}...")
-    X_train, y_train = extract_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform))
-    X_test, y_test = extract_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform))
+    X_train, y_train = extract_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform), batch_size=args.batch_size)
+    X_test, y_test = extract_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=args.batch_size)
 
     class_counts = Counter(y_train.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=16, sampler=sampler, drop_last=True)
-    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=16, shuffle=False)
+
+    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=args.batch_size, shuffle=False)
 
     head = TwoLayerMLPHead(feature_dim, num_classes, hidden_dim=args.hidden_dim, dropout_p=args.dropout).to(DEVICE)
+
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
-    optimizer = torch.optim.AdamW(head.parameters(), lr=1e-3, weight_decay=1e-2)
+    optimizer = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
 
     best_loss = float("inf")
@@ -83,7 +86,7 @@ def main():
 
     train_loss_history, val_loss_history = [], []
 
-    for epoch in range(50):
+    for epoch in range(args.epochs):
         head.train()
         train_loss = 0.0
         for feats, labels in train_loader:
@@ -105,12 +108,12 @@ def main():
                 val_loss += criterion(head(feats), labels).item() * feats.size(0)
                 val_total += labels.size(0)
                 
-        avg_val_loss = val_loss / val_total
-        
+            avg_val_loss = val_loss / val_total
+            
         train_loss_history.append(avg_train_loss)
         val_loss_history.append(avg_val_loss)
-
         scheduler.step(avg_val_loss)
+
         if avg_val_loss < best_loss:
             best_loss = avg_val_loss
             torch.save(head.state_dict(), save_path)
@@ -120,12 +123,14 @@ def main():
     
     all_y_true, all_y_pred, records = [], [], []
     image_idx = 0
+
     with torch.no_grad():
         for feats, labels in test_loader:
             feats = feats.to(DEVICE)
             probs = torch.softmax(head(feats), dim=1)
             top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
             predicted = probs.argmax(dim=1)
+
             all_y_true.extend(labels.tolist())
             all_y_pred.extend(predicted.cpu().tolist())
 
@@ -153,7 +158,7 @@ def main():
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
@@ -161,9 +166,9 @@ def main():
             "hidden_dim": args.hidden_dim, 
             "dropout": args.dropout, 
             "input_size": args.input_size, 
-            "lr": 1e-3, 
-            "weight_decay": 1e-2, 
-            "epochs": 50
+            "lr": args.lr, 
+            "weight_decay": args.weight_decay, 
+            "epochs": args.epochs
         },
         metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
         species_names=species_names, train_samples=train_samples, test_real=test_real, 

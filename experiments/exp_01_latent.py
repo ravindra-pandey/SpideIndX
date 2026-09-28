@@ -2,7 +2,6 @@ import os
 import sys
 import argparse
 from pathlib import Path
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -19,20 +18,17 @@ from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "01_Non_Parametric_Latent_Prototypes"
-
-def run_latent_experiment(model_name: str, input_size: int = 518):
+def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str = "01_Latent_Prototypes"):
     run_name = f"proto_{model_name}_size{input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Experiment: {exp_name}")
     print(f"Run: {run_name}")
     print(f"Output Directory: {output_dir}")
     print(f"=======================================================")
@@ -76,7 +72,6 @@ def run_latent_experiment(model_name: str, input_size: int = 518):
             imgs = imgs.to(DEVICE)
             feats = extract_fn(imgs)
             feats = feats / feats.norm(p=2, dim=-1, keepdim=True)
-
             sims = torch.mm(feats, proto_matrix.T) / TEMPERATURE
             probs = torch.softmax(sims, dim=1)
 
@@ -110,7 +105,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518):
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
@@ -127,11 +122,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, default="dinov2", choices=["all", "dinov2", "openclip", "convnext", "swin", "regnet"])
     parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--exp_name", type=str, default="01_Latent_Prototypes")
     args = parser.parse_args()
 
     targets = ["dinov2", "openclip", "convnext", "swin", "regnet"] if args.model == "all" else [args.model]
     for target in targets:
-        run_latent_experiment(target, input_size=args.input_size)
+        run_latent_experiment(target, input_size=args.input_size, exp_name=args.exp_name)
 
 if __name__ == "__main__":
     main()

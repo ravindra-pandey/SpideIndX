@@ -1,8 +1,8 @@
 import os
 import sys
+import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -21,15 +21,12 @@ from models.backbones import get_backbone
 from models.heads import LinearProbeHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "03_Multi_Paradigm_Ensembles"
-
-def extract_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=16, shuffle=False, num_workers=2)
+def extract_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
         for imgs, lbls in loader:
@@ -40,9 +37,18 @@ def extract_features(extract_fn, dataset):
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=1e-2)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
+    args = parser.parse_args()
+
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
-    print(f"Running Ensemble: DINOv2 Probe + OpenCLIP Prototypes")
+    print(f"Experiment: {args.exp_name}")
+    print(f"Running Ensemble: DINOv2 Probe + OpenCLIP Prototypes (Size: {args.input_size})")
     print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
@@ -50,20 +56,20 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     # Stream 1: DINOv2 Linear Probe
-    dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=518, device=DEVICE)
-    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf))
-    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf))
+    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
+    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
+    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
 
-    dino_head = LinearProbeHead(1024, num_classes).to(DEVICE)
+    dino_head = LinearProbeHead(dino_dim, num_classes).to(DEVICE)
     class_counts = Counter(y_train_dino.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=16, sampler=sampler)
+    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
     
     crit = nn.CrossEntropyLoss(label_smoothing=0.05)
-    opt = torch.optim.AdamW(dino_head.parameters(), lr=1e-3, weight_decay=1e-2)
+    opt = torch.optim.AdamW(dino_head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     
-    for _ in range(50):
+    for _ in range(args.epochs):
         dino_head.train()
         for f, l in dino_loader:
             opt.zero_grad()
@@ -75,16 +81,16 @@ def main():
         dino_probs = torch.softmax(dino_head(X_test_dino.to(DEVICE)), dim=1).cpu()
 
     # Stream 2: OpenCLIP Prototypes
-    clip_extract, clip_tf, _ = get_backbone("openclip", input_size=518, device=DEVICE)
-    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf))
-    X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf))
+    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
+    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
+    X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
 
     class_prototypes = {i: [] for i in range(num_classes)}
     for feat, label in zip(X_train_clip, y_train_clip):
         class_prototypes[label.item()].append(feat)
 
     proto_matrix = torch.stack([
-        torch.stack(class_prototypes[c]).mean(dim=0) if len(class_prototypes[c]) > 0 else torch.zeros(1024)
+        torch.stack(class_prototypes[c]).mean(dim=0) if len(class_prototypes[c]) > 0 else torch.zeros(clip_dim)
         for c in range(num_classes)
     ])
     proto_matrix = proto_matrix / proto_matrix.norm(p=2, dim=-1, keepdim=True)
@@ -108,15 +114,14 @@ def main():
     all_y_pred = final_probs.argmax(dim=1).tolist()
     all_y_true = y_true_np.tolist()
     
-    # MLflow Run Naming (Dynamic after optimal alpha is found)
-    run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}_518"
+    run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}_size{args.input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
     
     print(f">>> Optimal Alpha: {best_alpha:.2f} | Output: {output_dir}")
-
     records = []
     top_probs, top_indices = torch.topk(final_probs, k=min(5, num_classes), dim=1)
+
     for i in range(len(test_real)):
         true_label = all_y_true[i]
         for rank in range(top_probs.size(1)):
@@ -138,13 +143,16 @@ def main():
         model_title=f"Ensemble DINOv2 Probe + OpenCLIP (Alpha={best_alpha:.2f})", gain_threshold=GAIN_THRESHOLD
     )
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
             "stream1_model": "dinov2_vitl14_linear_probe",
             "stream2_model": "openclip_vith14_latent_prototypes",
-            "optimal_alpha": float(best_alpha)
+            "optimal_alpha": float(best_alpha),
+            "input_size": args.input_size,
+            "epochs": args.epochs,
+            "lr": args.lr
         },
         metrics={"test_accuracy": float(best_acc), "test_samples": len(test_real)},
         species_names=species_names, train_samples=train_samples, test_real=test_real, 

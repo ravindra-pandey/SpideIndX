@@ -1,8 +1,8 @@
 import os
 import sys
+import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -21,23 +21,12 @@ from models.backbones import get_backbone
 from models.heads import HabitusFusionHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
-BATCH_SIZE = 16
-NUM_EPOCHS = 50
-LEARNING_RATE = 1e-4
-WEIGHT_DECAY = 1e-3
-DROPOUT_RATE = 0.3
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "03_Multi_Paradigm_Ensembles"
-OUTPUT_DIR = os.path.join(REPORTS_ROOT, "temp_ensemble_habitus_clip")
-os.makedirs(OUTPUT_DIR, exist_ok=True)
-
-def extract_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=2)
+def extract_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
         for imgs, lbls in loader:
@@ -48,9 +37,22 @@ def extract_features(extract_fn, dataset):
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight_decay", type=float, default=1e-3)
+    parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
+    args = parser.parse_args()
+
+    temp_output_dir = os.path.join(REPORTS_ROOT, "temp_ensemble_habitus_clip")
+    os.makedirs(temp_output_dir, exist_ok=True)
+
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
-    print(f"Running Ensemble: DINOv2 (Habitus) + OpenCLIP (Centroids)")
+    print(f"Experiment: {args.exp_name}")
+    print(f"Running Ensemble: DINOv2 (Habitus) + OpenCLIP (Centroids) [Size: {args.input_size}]")
     print(f"=======================================================")
 
     train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
@@ -58,28 +60,28 @@ def main():
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/3] Extracting DINOv2 & Training Habitus Head...")
-    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=518, device=DEVICE)
-    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf))
-    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf))
-
+    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
+    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
+    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
     del dino_extract
     torch.cuda.empty_cache()
 
     class_counts = Counter(y_train_dino.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=BATCH_SIZE, sampler=sampler, drop_last=True)
-    dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=BATCH_SIZE, shuffle=False)
 
-    habitus_head = HabitusFusionHead(in_features=dino_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
+    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
+
+    habitus_head = HabitusFusionHead(in_features=dino_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
-    optimizer = torch.optim.AdamW(habitus_head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(habitus_head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
 
     best_loss = float("inf")
-    best_head_path = os.path.join(OUTPUT_DIR, "best_dino_habitus.pth")
+    best_head_path = os.path.join(temp_output_dir, "best_dino_habitus.pth")
 
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(args.epochs):
         habitus_head.train()
         for feats, labels in dino_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
@@ -100,6 +102,7 @@ def main():
 
         val_loss /= val_total
         scheduler.step(val_loss)
+
         if val_loss < best_loss:
             best_loss = val_loss
             torch.save(habitus_head.state_dict(), best_head_path)
@@ -111,10 +114,9 @@ def main():
         dino_probs = torch.softmax(dino_logits, dim=1).cpu()
 
     print("\n[2/3] Extracting OpenCLIP & Computing Prototypes...")
-    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=518, device=DEVICE)
-    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf))
-    X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf))
-
+    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
+    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
+    X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
     del clip_extract
     torch.cuda.empty_cache()
 
@@ -143,9 +145,12 @@ def main():
             best_acc = acc
             best_alpha = a
 
-    run_name = f"ensemble_dinov2_habitus_openclip_latent_alpha{best_alpha:.2f}_518"
+    run_name = f"ensemble_dinov2_habitus_openclip_latent_alpha{best_alpha:.2f}_size{args.input_size}"
     final_output_dir = os.path.join(REPORTS_ROOT, run_name)
-    os.rename(OUTPUT_DIR, final_output_dir)
+    if os.path.exists(final_output_dir):
+        import shutil
+        shutil.rmtree(final_output_dir)
+    os.rename(temp_output_dir, final_output_dir)
 
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
@@ -153,6 +158,7 @@ def main():
 
     records = []
     top_probs, top_indices = torch.topk(final_probs, k=min(5, num_classes), dim=1)
+
     for i in range(len(test_real)):
         true_label = all_y_true[i]
         for rank in range(top_probs.size(1)):
@@ -174,7 +180,7 @@ def main():
         model_title=f"Ensemble Habitus + OpenCLIP [Alpha={best_alpha:.2f}]", gain_threshold=GAIN_THRESHOLD
     )
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
@@ -182,6 +188,9 @@ def main():
             "stream_2": "openclip_latent_prototype_centroids",
             "optimal_alpha": float(best_alpha),
             "temperature": TEMPERATURE,
+            "input_size": args.input_size,
+            "epochs": args.epochs,
+            "lr": args.lr
         },
         metrics={"test_accuracy": float(best_acc), "test_samples": len(test_real)},
         species_names=species_names, train_samples=train_samples, test_real=test_real, 

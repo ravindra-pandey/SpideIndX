@@ -3,7 +3,6 @@ import sys
 import argparse
 from pathlib import Path
 from collections import Counter
-
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 import random
@@ -19,27 +18,15 @@ from utils.dataset import load_dataset_splits, DorsalSpiderDataset
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
-
-# Dynamically import all available heads
 from models.heads import HabitusFusionHead, CosinePrototypeHead, MultiDropoutProbe
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
-
-INPUT_SIZE = 518
-BATCH_SIZE = 16
-NUM_EPOCHS = 50
-LEARNING_RATE = 1e-4
-WEIGHT_DECAY = 1e-3
-DROPOUT_RATE = 0.3
-
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-MLFLOW_EXP_NAME = "02_Supervised_Head_Probing"
-
-def extract_cached_features(extract_fn, dataset):
-    loader = DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=2)
+def extract_cached_features(extract_fn, dataset, batch_size=16):
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
         for imgs, lbls in loader:
@@ -52,6 +39,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", type=str, required=True, choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
     parser.add_argument("--head", type=str, default="habitus", choices=["habitus", "cosine", "multidropout"], help="Select the classification head to train.")
+    parser.add_argument("--input_size", type=int, default=518)
+    parser.add_argument("--epochs", type=int, default=50)
+    parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument("--weight_decay", type=float, default=1e-3)
+    parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--exp_name", type=str, default="02_Supervised_Head_Probing")
     args = parser.parse_args()
 
     model_name = args.model.lower()
@@ -60,44 +54,43 @@ def main():
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
-    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=INPUT_SIZE, device=DEVICE)
+    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=args.input_size, device=DEVICE)
 
-    # 1. Dynamically initialize the selected head
     if args.head == "habitus":
-        head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=DROPOUT_RATE).to(DEVICE)
+        head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
     elif args.head == "cosine":
         head = CosinePrototypeHead(in_features=feature_dim, num_classes=num_classes).to(DEVICE)
     elif args.head == "multidropout":
-        head = MultiDropoutProbe(in_features=feature_dim, num_classes=num_classes, drop_p=DROPOUT_RATE).to(DEVICE)
+        head = MultiDropoutProbe(in_features=feature_dim, num_classes=num_classes, drop_p=args.dropout).to(DEVICE)
 
-    # Build an accurate run name based on the selected class
     head_class_name = head.__class__.__name__
     if args.head == "cosine":
-        run_name = f"probe_{model_name}_{head_class_name}_518"
+        run_name = f"probe_{model_name}_{head_class_name}_size{args.input_size}"
     else:
-        run_name = f"probe_{model_name}_{head_class_name}_drop{DROPOUT_RATE}_518"
+        run_name = f"probe_{model_name}_{head_class_name}_drop{args.dropout}_size{args.input_size}"
 
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 
     print(f"\n=======================================================")
-    print(f"Experiment: {MLFLOW_EXP_NAME}")
+    print(f"Experiment: {args.exp_name}")
     print(f"Run: {run_name}")
     print(f"Head Type: {head_class_name}")
     print(f"=======================================================")
 
     print(f"Extracting frozen latent features for {model_name.upper()}...")
-    X_train, y_train = extract_cached_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform))
-    X_test, y_test = extract_cached_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform))
+    X_train, y_train = extract_cached_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform), batch_size=args.batch_size)
+    X_test, y_test = extract_cached_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=args.batch_size)
 
     class_counts = Counter(y_train.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=BATCH_SIZE, sampler=sampler, drop_last=True)
-    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=BATCH_SIZE, shuffle=False)
+
+    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=args.batch_size, shuffle=False)
 
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
-    optimizer = torch.optim.AdamW(head.parameters(), lr=LEARNING_RATE, weight_decay=WEIGHT_DECAY)
+    optimizer = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
 
     best_loss = float("inf")
@@ -106,7 +99,7 @@ def main():
     train_loss_history, val_loss_history = [], []
 
     print(f"\n--- Training {head_class_name} ---")
-    for epoch in range(NUM_EPOCHS):
+    for epoch in range(args.epochs):
         head.train()
         train_loss = 0.0
         for feats, labels in train_loader:
@@ -117,7 +110,7 @@ def main():
             loss.backward()
             optimizer.step()
             train_loss += loss.item() * feats.size(0)
-        
+            
         avg_train_loss = train_loss / len(X_train)
 
         head.eval()
@@ -133,17 +126,18 @@ def main():
         
         train_loss_history.append(avg_train_loss)
         val_loss_history.append(avg_val_loss)
-
         scheduler.step(avg_val_loss)
+
         if avg_val_loss < best_loss:
             best_loss = avg_val_loss
             torch.save(head.state_dict(), save_path)
 
-        if (epoch + 1) % 10 == 0 or epoch == NUM_EPOCHS - 1:
-            print(f"Epoch [{epoch+1:02d}/{NUM_EPOCHS}] | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f}")
+        if (epoch + 1) % 10 == 0 or epoch == args.epochs - 1:
+            print(f"Epoch [{epoch+1:02d}/{args.epochs}] | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f}")
 
     head.load_state_dict(torch.load(save_path))
     head.eval()
+
     all_y_true, all_y_pred, records = [], [], []
     image_idx = 0
     
@@ -153,6 +147,7 @@ def main():
             probs = torch.softmax(head(feats), dim=1)
             top_probs, top_indices = torch.topk(probs, k=min(5, num_classes), dim=1)
             predicted = probs.argmax(dim=1)
+
             all_y_true.extend(labels.tolist())
             all_y_pred.extend(predicted.cpu().tolist())
 
@@ -180,17 +175,17 @@ def main():
 
     acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
 
-    tracker = SpidexTracker(experiment_name=MLFLOW_EXP_NAME)
+    tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
         run_name=run_name,
         hyperparameters={
             "backbone": model_name,
             "head_type": head_class_name,
-            "dropout": DROPOUT_RATE if args.head != "cosine" else 0.0,
-            "lr": LEARNING_RATE,
-            "weight_decay": WEIGHT_DECAY,
-            "epochs": NUM_EPOCHS,
-            "input_size": INPUT_SIZE
+            "dropout": args.dropout if args.head != "cosine" else 0.0,
+            "lr": args.lr,
+            "weight_decay": args.weight_decay,
+            "epochs": args.epochs,
+            "input_size": args.input_size
         },
         metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
         species_names=species_names, train_samples=train_samples, test_real=test_real, 
