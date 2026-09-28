@@ -48,7 +48,7 @@ def main():
     parser.add_argument("--dropout", type=float, default=0.0, help="0.0 for T2, 0.3 for T3")
     args = parser.parse_args()
 
-    run_name = f"probe_resnet50_HabitusFusionHead_drop{args.dropout}"
+    run_name = f"probe_resnet50_HabitusFusionHead_drop{args.dropout}_518"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 

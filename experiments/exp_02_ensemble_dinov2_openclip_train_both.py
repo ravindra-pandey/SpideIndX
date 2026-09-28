@@ -137,7 +137,7 @@ def main():
             best_acc = acc
             best_alpha = a
 
-    run_name = f"ensemble_dinov2_mlp_openclip_mlp_alpha{best_alpha:.2f}"
+    run_name = f"ensemble_dinov2_mlp_openclip_mlp_alpha{best_alpha:.2f}_518"
     final_output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.rename(OUTPUT_DIR, final_output_dir)
 

@@ -124,7 +124,7 @@ def main():
     model_name = args.model.lower()
     fusion_mode = args.fusion_mode.lower()
     
-    run_name = f"fusion_{model_name}_{fusion_mode}_size{INPUT_SIZE}"
+    run_name = f"fusion_{model_name}_{fusion_mode}_size{INPUT_SIZE}_518"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 

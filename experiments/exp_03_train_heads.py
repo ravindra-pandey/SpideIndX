@@ -73,9 +73,9 @@ def main():
     # Build an accurate run name based on the selected class
     head_class_name = head.__class__.__name__
     if args.head == "cosine":
-        run_name = f"probe_{model_name}_{head_class_name}"
+        run_name = f"probe_{model_name}_{head_class_name}_518"
     else:
-        run_name = f"probe_{model_name}_{head_class_name}_drop{DROPOUT_RATE}"
+        run_name = f"probe_{model_name}_{head_class_name}_drop{DROPOUT_RATE}_518"
 
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)

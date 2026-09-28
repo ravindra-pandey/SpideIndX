@@ -48,7 +48,7 @@ def main():
     parser.add_argument("--dropout", type=float, default=0.4)
     args = parser.parse_args()
     
-    run_name = f"probe_{args.model}_TwoLayerMLPHead_dim{args.hidden_dim}_drop{args.dropout}"
+    run_name = f"probe_{args.model}_TwoLayerMLPHead_dim{args.hidden_dim}_drop{args.dropout}_518"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
 

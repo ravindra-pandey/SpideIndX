@@ -109,7 +109,7 @@ def main():
     all_y_true = y_true_np.tolist()
     
     # MLflow Run Naming (Dynamic after optimal alpha is found)
-    run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}"
+    run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}_518"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
     
