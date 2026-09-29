@@ -15,29 +15,53 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 
-def calculate_multiclass_auc(y_true, y_probs, num_classes):
-    """Computes Macro One-vs-Rest AUC-ROC, handling edge cases gracefully."""
-    present_classes = np.unique(y_true)
-    if len(present_classes) < 2:
-        return 0.0
-    try:
-        return float(roc_auc_score(
-            y_true,
-            y_probs,
-            multi_class="ovr",
-            average="macro",
-            labels=list(range(num_classes))
-        ))
-    except Exception:
-        try:
-            return float(roc_auc_score(
-                y_true,
-                y_probs[:, present_classes],
-                multi_class="ovr",
-                average="macro"
-            ))
-        except Exception:
-            return 0.0
+def calculate_multiclass_auc(y_true, y_probs, num_classes: int) -> float:
+    """
+    Computes Macro One-vs-Rest (OvR) AUC-ROC reliably.
+    
+    Guarantees:
+      - Does not crash if test set is missing some classes.
+      - Skips classes where positive or negative count is zero.
+      - Safely converts tensor/list inputs to NumPy arrays.
+      - Falls back to 0.5 (random guess baseline) if no valid binary evaluation can be made.
+    """
+    y_true_arr = np.asarray(y_true, dtype=int)
+    y_probs_arr = np.asarray(y_probs, dtype=float)
+
+    # Edge check: ensure shape matches (N, num_classes)
+    if y_probs_arr.ndim == 1 or y_probs_arr.shape[0] == 0:
+        return 0.5
+
+    class_aucs = []
+
+    for c in range(num_classes):
+        # Create binary ground truth for class c: 1 if target == c, else 0
+        y_binary = (y_true_arr == c).astype(int)
+        
+        # Binary ROC-AUC is mathematically valid ONLY if both 0s and 1s exist
+        n_pos = np.sum(y_binary == 1)
+        n_neg = np.sum(y_binary == 0)
+
+        if n_pos > 0 and n_neg > 0:
+            scores = y_probs_arr[:, c]
+
+            # If all predicted scores for this column are identical, AUC is 0.5 (random)
+            if np.all(scores == scores[0]):
+                class_aucs.append(0.5)
+                continue
+
+            try:
+                score = roc_auc_score(y_binary, scores)
+                if not np.isnan(score):
+                    class_aucs.append(float(score))
+            except ValueError:
+                continue
+
+    # Return macro average over all classes present in test split
+    if len(class_aucs) > 0:
+        return float(np.mean(class_aucs))
+    
+    return 0.5
 
 
 def generate_experiment_reports(
