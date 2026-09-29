@@ -113,6 +113,7 @@ def main():
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
     all_y_true = y_true_np.tolist()
+    all_y_probs = final_probs.numpy().tolist()
     
     run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}_size{args.input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
@@ -137,10 +138,16 @@ def main():
                 "is_correct": int(pred_label == true_label)
             })
 
-    generate_experiment_reports(
-        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
-        species_names=species_names, train_real=train_real, output_dir=output_dir,
-        model_title=f"Ensemble DINOv2 Probe + OpenCLIP (Alpha={best_alpha:.2f})", gain_threshold=GAIN_THRESHOLD
+    computed_metrics = generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=output_dir,
+        all_y_probs=all_y_probs,
+        model_title=f"Ensemble DINOv2 Probe + OpenCLIP (Alpha={best_alpha:.2f})",
+        gain_threshold=GAIN_THRESHOLD
     )
 
     tracker = SpidexTracker(experiment_name=args.exp_name)
@@ -154,9 +161,12 @@ def main():
             "epochs": args.epochs,
             "lr": args.lr
         },
-        metrics={"test_accuracy": float(best_acc), "test_samples": len(test_real)},
-        species_names=species_names, train_samples=train_samples, test_real=test_real, 
-        output_dir=output_dir, head_module=dino_head
+        metrics=computed_metrics,
+        species_names=species_names,
+        train_samples=train_samples,
+        test_real=test_real, 
+        output_dir=output_dir,
+        head_module=dino_head
     )
 
 if __name__ == "__main__":

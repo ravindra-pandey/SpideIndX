@@ -121,7 +121,7 @@ def main():
     head.load_state_dict(torch.load(save_path))
     head.eval()
     
-    all_y_true, all_y_pred, records = [], [], []
+    all_y_true, all_y_pred, all_y_probs, records = [], [], [], []
     image_idx = 0
 
     with torch.no_grad():
@@ -133,6 +133,7 @@ def main():
 
             all_y_true.extend(labels.tolist())
             all_y_pred.extend(predicted.cpu().tolist())
+            all_y_probs.extend(probs.cpu().numpy().tolist())
 
             for i in range(feats.size(0)):
                 true_label = labels[i].item()
@@ -150,13 +151,18 @@ def main():
                     })
                 image_idx += 1
 
-    generate_experiment_reports(
-        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
-        species_names=species_names, train_real=train_real, output_dir=output_dir,
-        model_title=f"{args.model.upper()} Two-Layer MLP", gain_threshold=GAIN_THRESHOLD
+    computed_metrics = generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=output_dir,
+        all_y_probs=all_y_probs,
+        model_title=f"{args.model.upper()} Two-Layer MLP",
+        gain_threshold=GAIN_THRESHOLD
     )
-
-    acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
+    computed_metrics["best_val_loss"] = float(best_loss)
 
     tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
@@ -170,9 +176,12 @@ def main():
             "weight_decay": args.weight_decay, 
             "epochs": args.epochs
         },
-        metrics={"test_accuracy": float(acc), "best_val_loss": float(best_loss), "test_samples": len(test_real)},
-        species_names=species_names, train_samples=train_samples, test_real=test_real, 
-        output_dir=output_dir, head_module=head,
+        metrics=computed_metrics,
+        species_names=species_names,
+        train_samples=train_samples,
+        test_real=test_real, 
+        output_dir=output_dir,
+        head_module=head,
         epoch_metrics={"train_loss": train_loss_history, "val_loss": val_loss_history}
     )
 

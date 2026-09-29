@@ -64,7 +64,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
     )
 
     print("Running similarity inference on test set...", flush=True)
-    all_y_true, all_y_pred, records = [], [], []
+    all_y_true, all_y_pred, all_y_probs, records = [], [], [], []
     image_idx = 0
 
     with torch.no_grad():
@@ -80,6 +80,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
 
             all_y_true.extend(labels.cpu().tolist())
             all_y_pred.extend(predicted.cpu().tolist())
+            all_y_probs.extend(probs.cpu().numpy().tolist())
 
             for i in range(imgs.size(0)):
                 true_label = labels[i].item()
@@ -97,13 +98,17 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
                     })
                 image_idx += 1
 
-    generate_experiment_reports(
-        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
-        species_names=species_names, train_real=train_real, output_dir=output_dir,
-        model_title=f"{model_name.upper()} Latent Prototype", gain_threshold=GAIN_THRESHOLD
+    computed_metrics = generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=output_dir,
+        all_y_probs=all_y_probs,
+        model_title=f"{model_name.upper()} Latent Prototype",
+        gain_threshold=GAIN_THRESHOLD
     )
-
-    acc = (np.array(all_y_true) == np.array(all_y_pred)).mean()
 
     tracker = SpidexTracker(experiment_name=exp_name)
     tracker.log_experiment(
@@ -114,8 +119,12 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
             "temperature": TEMPERATURE,
             "feature_dim": feature_dim
         },
-        metrics={"test_accuracy": float(acc), "test_samples": len(test_real), "train_samples": len(train_samples)},
-        species_names=species_names, train_samples=train_samples, test_real=test_real, output_dir=output_dir, head_module=None
+        metrics=computed_metrics,
+        species_names=species_names,
+        train_samples=train_samples,
+        test_real=test_real,
+        output_dir=output_dir,
+        head_module=None
     )
 
 def main():

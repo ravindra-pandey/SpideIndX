@@ -157,6 +157,7 @@ def main():
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
     all_y_true = y_true_np.tolist()
+    all_y_probs = final_probs.numpy().tolist()
 
     records = []
     top_probs, top_indices = torch.topk(final_probs, k=min(5, num_classes), dim=1)
@@ -176,11 +177,22 @@ def main():
                 "is_correct": int(pred_label == true_label)
             })
 
-    generate_experiment_reports(
-        records_df=pd.DataFrame(records), all_y_true=all_y_true, all_y_pred=all_y_pred,
-        species_names=species_names, train_real=train_real, output_dir=final_output_dir,
-        model_title=f"Ensemble Dual MLP (Alpha={best_alpha:.2f})", gain_threshold=GAIN_THRESHOLD
+    computed_metrics = generate_experiment_reports(
+        records_df=pd.DataFrame(records),
+        all_y_true=all_y_true,
+        all_y_pred=all_y_pred,
+        species_names=species_names,
+        train_real=train_real,
+        output_dir=final_output_dir,
+        all_y_probs=all_y_probs,
+        model_title=f"Ensemble Dual MLP (Alpha={best_alpha:.2f})",
+        gain_threshold=GAIN_THRESHOLD
     )
+    computed_metrics.update({
+        "stream1_standalone_acc": float(dino_acc),
+        "stream2_standalone_acc": float(clip_acc),
+        "ensemble_accuracy_lift": float(best_acc - max(dino_acc, clip_acc))
+    })
 
     tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
@@ -196,15 +208,12 @@ def main():
             "epochs": args.epochs,
             "lr": args.lr
         },
-        metrics={
-            "test_accuracy": float(best_acc),
-            "stream1_standalone_acc": float(dino_acc),
-            "stream2_standalone_acc": float(clip_acc),
-            "ensemble_accuracy_lift": float(best_acc - max(dino_acc, clip_acc)),
-            "test_samples": len(test_real)
-        },
-        species_names=species_names, train_samples=train_samples, test_real=test_real, 
-        output_dir=final_output_dir, head_module=dino_head
+        metrics=computed_metrics,
+        species_names=species_names,
+        train_samples=train_samples,
+        test_real=test_real, 
+        output_dir=final_output_dir,
+        head_module=dino_head
     )
 
 if __name__ == "__main__":
