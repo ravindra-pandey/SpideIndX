@@ -1,3 +1,12 @@
+"""
+This experiment evaluates a supervised Two-Layer MLP probing head on frozen backbone features.
+Image features are extracted using a selected vision model and passed into a multi-layer
+perceptron with batch normalization, GELU activation, and dropout to prevent overfitting.
+It allows testing different hidden bottleneck dimensions (from 64 up to 1024) to evaluate
+how classifier capacity affects final accuracy on the dataset.
+"""
+
+
 import os
 import sys
 import argparse

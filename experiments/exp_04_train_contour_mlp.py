@@ -1,3 +1,12 @@
+"""
+This experiment implements dual-stream multi-modal contour fusion.
+For every spider image, an automated edge-detection pipeline extracts a clean black-and-white
+outline (contour) showing the spider's physical body and leg shape. Both the original
+RGB photo and the contour image are passed through the frozen backbone, and their features are
+combined using one of three fusion strategies—concatenation, addition, or dynamic learned gating—
+before being passed to an MLP classifier.
+"""
+
 import os
 import sys
 import argparse

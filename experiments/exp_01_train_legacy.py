@@ -1,3 +1,11 @@
+"""
+This experiment evaluates the legacy baseline model architecture.
+It uses a pre-trained ResNet-50 backbone connected to a Habitus Fusion classification
+head. The network is trained with class-weighted sampling and cross-entropy loss to
+classify dorsal spider images, serving as a historical baseline to measure performance
+improvements introduced by modern foundation models like DINOv2 and OpenCLIP.
+"""
+
 import os
 import sys
 import argparse

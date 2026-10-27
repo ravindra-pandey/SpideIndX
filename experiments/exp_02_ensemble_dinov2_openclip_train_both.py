@@ -1,3 +1,11 @@
+"""
+This experiment creates a dual-trained late-fusion ensemble.
+It independently trains two separate Two-Layer MLP classifiers: one on frozen DINOv2 features
+and the other on frozen OpenCLIP features. At test time, both trained models output their
+predicted class probability distributions, which are combined using soft voting across a range
+of alpha blending weights to find the optimal joint decision boundary.
+"""
+
 import os
 import sys
 import argparse

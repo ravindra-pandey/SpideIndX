@@ -1,3 +1,15 @@
+
+"""
+This experiment evaluates a hybrid multi-paradigm ensemble feature projection.
+Stream 1 trains a Habitus Fusion head on frozen DINOv2 features to learn specialized dorsal
+spider representations,
+while Stream 2 uses frozen OpenCLIP embeddings to compute prototypes (mean of embeddings per class).
+
+The resulting probabilities from both streams are blended via an optimal
+alpha weight.
+"""
+
+
 import os
 import sys
 import argparse

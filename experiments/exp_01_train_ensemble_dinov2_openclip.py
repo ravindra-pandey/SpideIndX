@@ -1,3 +1,12 @@
+"""
+This experiment builds a hybrid ensemble combining a trained probe with a zero-shot model.
+Stream 1 trains a lightweight linear classifier on top of frozen DINOv2 features, while
+Stream 2 computes zero-shot prototype (mean of embeddings per class) similarity scores using frozen OpenCLIP embeddings.
+The predicted class probabilities from both streams are then blended together using a
+tunable alpha weight to find the best balance between trained and zero-shot representations.
+"""
+
+
 import os
 import sys
 import argparse

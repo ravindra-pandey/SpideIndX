@@ -1,3 +1,13 @@
+"""
+This experiment benchmarks specialized classification heads on frozen backbone features.
+It supports training and comparing three different probing strategies:
+1. Habitus Fusion Head
+2. Cosine Prototype Head: Learns spherical class prototypes using scaled cosine metric learning.
+3. Multi-Sample Dropout Probe: Averages predictions across multiple parallel dropout masks
+   to produce more robust decision boundaries on limited training data.
+"""
+
+
 import os
 import sys
 import argparse

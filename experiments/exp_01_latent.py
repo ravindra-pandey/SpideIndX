@@ -1,3 +1,12 @@
+"""
+This experiment performs zero-shot classification using latent prototype (embedding's mean per class) matching.
+It extracts image features from a frozen backbone for all training images and averages
+them to create a single representative 'prototype' vector for each spider species.
+During testing, a new image's feature vector is compared against all class prototypes
+using cosine similarity, and temperature scaling is applied to convert these similarity
+scores into class probabilities without requiring any neural network training.
+"""
+
 import os
 import sys
 import argparse
