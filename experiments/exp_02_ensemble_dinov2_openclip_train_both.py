@@ -23,6 +23,14 @@ from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, DEVICE
 from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.epoch_log import (
+    EpochMetricLogger,
+    build_epoch_row,
+    classification_scores,
+    learning_rates,
+    score_loader,
+    write_alpha_sweep,
+)
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
@@ -54,6 +62,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler, drop_last=True)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=batch_size, shuffle=False)
+    train_eval_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, shuffle=False)
     
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
     optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
@@ -61,9 +70,15 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
     
     best_loss = float("inf")
     best_weights_path = os.path.join(output_dir, f"best_{model_name}_mlp.pth")
+    epoch_logger = EpochMetricLogger(output_dir, filename=f"epoch_metrics_{model_name}.csv")
+
+    def forward_eval(batch):
+        feats, labels = batch
+        return head(feats.to(DEVICE)), labels
     
     for epoch in range(epochs):
         head.train()
+        train_loss = 0.0
         for feats, labels in train_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
             optimizer.zero_grad()
@@ -71,6 +86,9 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
             loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
+            train_loss += loss.item() * feats.size(0)
+
+        avg_train_loss = train_loss / len(X_train)
             
         head.eval()
         val_loss, val_total = 0.0, 0
@@ -82,11 +100,18 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
                 val_total += labels.size(0)
                 
         val_loss /= val_total
+        current_lr, _ = learning_rates(optimizer)
         scheduler.step(val_loss)
 
         if val_loss < best_loss:
             best_loss = val_loss
             torch.save(head.state_dict(), best_weights_path)
+
+        train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
+        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        epoch_logger.log(build_epoch_row(
+            epoch, avg_train_loss, val_loss, train_scores, val_scores, current_lr
+        ))
             
     head.load_state_dict(torch.load(best_weights_path))
     head.eval()
@@ -94,7 +119,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
         test_probs = torch.softmax(head(X_test.to(DEVICE)), dim=1).cpu()
         
     acc = (test_probs.argmax(dim=1).numpy() == y_test.numpy()).mean()
-    return head, test_probs, acc
+    return head, test_probs, acc, epoch_logger.as_series(prefix=f"{model_name}_")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -135,11 +160,11 @@ def main():
     torch.cuda.empty_cache()
 
     print("\n[3/4] Training individual MLP heads...")
-    dino_head, dino_probs, dino_acc = train_mlp_stream(
+    dino_head, dino_probs, dino_acc, dino_epoch_metrics = train_mlp_stream(
         "dinov2", X_train_dino, y_train_dino, X_test_dino, y_test_dino, num_classes,
         args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
     )
-    clip_head, clip_probs, clip_acc = train_mlp_stream(
+    clip_head, clip_probs, clip_acc, clip_epoch_metrics = train_mlp_stream(
         "openclip", X_train_clip, y_train_clip, X_test_clip, y_test_clip, num_classes,
         args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
     )
@@ -147,13 +172,18 @@ def main():
     print("\n[4/4] Sweeping Ensemble Weights (Alpha)...")
     y_true_np = y_test_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
+    sweep_rows = []
 
     for a in np.linspace(0.0, 1.0, 11):
         blended = a * dino_probs + (1.0 - a) * clip_probs
-        acc = (blended.argmax(dim=1).numpy() == y_true_np).mean()
+        scores = classification_scores(y_true_np, blended.argmax(dim=1).numpy())
+        acc = scores["accuracy"]
+        sweep_rows.append({"alpha": float(a), "accuracy": acc, "macro_f1": scores["macro_f1"]})
         if acc > best_acc:
             best_acc = acc
             best_alpha = a
+
+    blend_metrics = write_alpha_sweep(temp_output_dir, sweep_rows)
 
     run_name = f"ensemble_dinov2_mlp_openclip_mlp_alpha{best_alpha:.2f}_size{args.input_size}"
     final_output_dir = os.path.join(REPORTS_ROOT, run_name)
@@ -221,7 +251,8 @@ def main():
         train_samples=train_samples,
         test_real=test_real, 
         output_dir=final_output_dir,
-        head_module=dino_head
+        head_module=dino_head,
+        epoch_metrics={**dino_epoch_metrics, **clip_epoch_metrics, **blend_metrics}
     )
 
 if __name__ == "__main__":

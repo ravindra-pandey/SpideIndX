@@ -8,6 +8,7 @@ tunable alpha weight to find the best balance between trained and zero-shot repr
 
 
 import os
+import shutil
 import sys
 import argparse
 from pathlib import Path
@@ -24,6 +25,14 @@ from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, TEMPERATURE, DEVICE
 from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.epoch_log import (
+    EpochMetricLogger,
+    build_epoch_row,
+    classification_scores,
+    learning_rates,
+    score_loader,
+    write_alpha_sweep,
+)
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
@@ -74,16 +83,44 @@ def main():
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
+    dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)
+    dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
     
     crit = nn.CrossEntropyLoss(label_smoothing=0.05)
     opt = torch.optim.AdamW(dino_head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    probe_metric_dir = os.path.join(REPORTS_ROOT, "temp_ensemble_dino_probe")
+    epoch_logger = EpochMetricLogger(probe_metric_dir)
+
+    def forward_eval(batch):
+        feats, labels = batch
+        return dino_head(feats.to(DEVICE)), labels
     
-    for _ in range(args.epochs):
+    for epoch in range(args.epochs):
         dino_head.train()
-        for f, l in dino_loader:
+        train_loss = 0.0
+        for feats, labels in dino_loader:
+            feats, labels = feats.to(DEVICE), labels.to(DEVICE)
             opt.zero_grad()
-            crit(dino_head(f.to(DEVICE)), l.to(DEVICE)).backward()
+            loss = crit(dino_head(feats), labels)
+            loss.backward()
             opt.step()
+            train_loss += loss.item() * feats.size(0)
+
+        avg_train_loss = train_loss / len(X_train_dino)
+        dino_head.eval()
+        val_loss, val_total = 0.0, 0
+        with torch.no_grad():
+            for feats, labels in dino_test_loader:
+                feats, labels = feats.to(DEVICE), labels.to(DEVICE)
+                val_loss += crit(dino_head(feats), labels).item() * feats.size(0)
+                val_total += labels.size(0)
+        avg_val_loss = val_loss / val_total
+        lr, _ = learning_rates(opt)
+        train_scores = score_loader(forward_eval, dino_train_eval_loader, DEVICE)
+        val_scores = score_loader(forward_eval, dino_test_loader, DEVICE)
+        epoch_logger.log(build_epoch_row(
+            epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr
+        ))
             
     dino_head.eval()
     with torch.no_grad():
@@ -111,10 +148,13 @@ def main():
     # Late-Fusion Soft-Voting Grid Sweep
     y_true_np = y_test_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
+    sweep_rows = []
     
     for a in np.linspace(0.0, 1.0, 11):
         blended = a * dino_probs + (1.0 - a) * clip_probs
-        acc = (blended.argmax(dim=1).numpy() == y_true_np).mean()
+        scores = classification_scores(y_true_np, blended.argmax(dim=1).numpy())
+        acc = scores["accuracy"]
+        sweep_rows.append({"alpha": float(a), "accuracy": acc, "macro_f1": scores["macro_f1"]})
         if acc > best_acc:
             best_acc = acc
             best_alpha = a
@@ -127,6 +167,9 @@ def main():
     run_name = f"ensemble_dinov2_probe_openclip_latent_alpha{best_alpha:.2f}_size{args.input_size}"
     output_dir = os.path.join(REPORTS_ROOT, run_name)
     os.makedirs(output_dir, exist_ok=True)
+    shutil.copy2(epoch_logger.path, os.path.join(output_dir, "epoch_metrics.csv"))
+    shutil.rmtree(probe_metric_dir)
+    blend_metrics = write_alpha_sweep(output_dir, sweep_rows)
     
     print(f">>> Optimal Alpha: {best_alpha:.2f} | Output: {output_dir}")
     records = []
@@ -175,7 +218,8 @@ def main():
         train_samples=train_samples,
         test_real=test_real, 
         output_dir=output_dir,
-        head_module=dino_head
+        head_module=dino_head,
+        epoch_metrics={**epoch_logger.as_series(), **blend_metrics}
     )
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ from torchvision.models import ResNet50_Weights
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, DEVICE
 from utils.dataset import load_dataset_splits, DorsalSpiderDataset, ResizeWithPadding
+from utils.epoch_log import EpochMetricLogger, build_epoch_row, learning_rates, score_loader
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.heads import HabitusFusionHead
@@ -95,6 +96,12 @@ def main():
     
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, sampler=sampler, num_workers=2, drop_last=True)
     test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, num_workers=2)
+    train_eval_loader = DataLoader(
+        DorsalSpiderDataset(train_samples, transform=test_transform),
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=2,
+    )
 
     model = LegacyHabitusModel(num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
     for param in model.encoder.parameters():
@@ -111,7 +118,11 @@ def main():
 
     best_loss = float("inf")
     save_path = os.path.join(output_dir, "best_habitus_model.pth")
-    train_loss_history, val_loss_history = [], []
+    epoch_logger = EpochMetricLogger(output_dir)
+
+    def forward_eval(batch):
+        images, labels = batch
+        return model(images.to(DEVICE)), labels
 
     for epoch in range(args.epochs):
         model.train()
@@ -138,14 +149,19 @@ def main():
                 val_total += labels.size(0)
                 
             avg_val_loss = val_loss / val_total
-            
-        train_loss_history.append(avg_train_loss)
-        val_loss_history.append(avg_val_loss)
+
+        lr, lr_head = learning_rates(optimizer)
         scheduler.step(avg_val_loss)
 
         if avg_val_loss < best_loss:
             best_loss = avg_val_loss
             torch.save(model.state_dict(), save_path)
+
+        train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
+        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        epoch_logger.log(build_epoch_row(
+            epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr, lr_head
+        ))
 
     model.load_state_dict(torch.load(save_path))
     model.eval()
@@ -203,7 +219,7 @@ def main():
         test_real=test_real, 
         output_dir=output_dir,
         head_module=model.head,
-        epoch_metrics={"train_loss": train_loss_history, "val_loss": val_loss_history}
+        epoch_metrics=epoch_logger.as_series()
     )
 
 if __name__ == "__main__":

@@ -24,6 +24,7 @@ from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, DEVICE
 from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.epoch_log import EpochMetricLogger, build_epoch_row, learning_rates, score_loader
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
@@ -83,6 +84,7 @@ def main():
 
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler, drop_last=True)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=args.batch_size, shuffle=False)
+    train_eval_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, shuffle=False)
 
     head = TwoLayerMLPHead(feature_dim, num_classes, hidden_dim=args.hidden_dim, dropout_p=args.dropout).to(DEVICE)
 
@@ -92,8 +94,11 @@ def main():
 
     best_loss = float("inf")
     save_path = os.path.join(output_dir, "best_twolayer_head.pth")
+    epoch_logger = EpochMetricLogger(output_dir)
 
-    train_loss_history, val_loss_history = [], []
+    def forward_eval(batch):
+        feats, labels = batch
+        return head(feats.to(DEVICE)), labels
 
     for epoch in range(args.epochs):
         head.train()
@@ -118,14 +123,19 @@ def main():
                 val_total += labels.size(0)
                 
             avg_val_loss = val_loss / val_total
-            
-        train_loss_history.append(avg_train_loss)
-        val_loss_history.append(avg_val_loss)
+
+        lr, _ = learning_rates(optimizer)
         scheduler.step(avg_val_loss)
 
         if avg_val_loss < best_loss:
             best_loss = avg_val_loss
             torch.save(head.state_dict(), save_path)
+
+        train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
+        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        epoch_logger.log(build_epoch_row(
+            epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr
+        ))
 
     head.load_state_dict(torch.load(save_path))
     head.eval()
@@ -191,7 +201,7 @@ def main():
         test_real=test_real, 
         output_dir=output_dir,
         head_module=head,
-        epoch_metrics={"train_loss": train_loss_history, "val_loss": val_loss_history}
+        epoch_metrics=epoch_logger.as_series()
     )
 
 if __name__ == "__main__":

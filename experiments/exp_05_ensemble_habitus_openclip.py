@@ -27,6 +27,14 @@ from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, TEMPERATURE, DEVICE
 from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.epoch_log import (
+    EpochMetricLogger,
+    build_epoch_row,
+    classification_scores,
+    learning_rates,
+    score_loader,
+    write_alpha_sweep,
+)
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
 from models.backbones import get_backbone
@@ -84,6 +92,7 @@ def main():
 
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler, drop_last=True)
     dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
+    dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)
 
     habitus_head = HabitusFusionHead(in_features=dino_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
     criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
@@ -92,9 +101,15 @@ def main():
 
     best_loss = float("inf")
     best_head_path = os.path.join(temp_output_dir, "best_dino_habitus.pth")
+    epoch_logger = EpochMetricLogger(temp_output_dir)
+
+    def forward_eval(batch):
+        feats, labels = batch
+        return habitus_head(feats.to(DEVICE)), labels
 
     for epoch in range(args.epochs):
         habitus_head.train()
+        train_loss = 0.0
         for feats, labels in dino_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
             optimizer.zero_grad()
@@ -102,6 +117,9 @@ def main():
             loss = criterion(logits, labels)
             loss.backward()
             optimizer.step()
+            train_loss += loss.item() * feats.size(0)
+
+        avg_train_loss = train_loss / len(X_train_dino)
 
         habitus_head.eval()
         val_loss, val_total = 0.0, 0
@@ -113,11 +131,18 @@ def main():
                 val_total += labels.size(0)
 
         val_loss /= val_total
+        lr, _ = learning_rates(optimizer)
         scheduler.step(val_loss)
 
         if val_loss < best_loss:
             best_loss = val_loss
             torch.save(habitus_head.state_dict(), best_head_path)
+
+        train_scores = score_loader(forward_eval, dino_train_eval_loader, DEVICE)
+        val_scores = score_loader(forward_eval, dino_test_loader, DEVICE)
+        epoch_logger.log(build_epoch_row(
+            epoch, avg_train_loss, val_loss, train_scores, val_scores, lr
+        ))
 
     habitus_head.load_state_dict(torch.load(best_head_path))
     habitus_head.eval()
@@ -149,13 +174,18 @@ def main():
     print("\n[3/3] Evaluating Alpha Blending Ratios...")
     y_true_np = y_test_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
+    sweep_rows = []
 
     for a in np.linspace(0.0, 1.0, 21):
         blended = a * dino_probs + (1.0 - a) * clip_probs
-        acc = (blended.argmax(dim=1).numpy() == y_true_np).mean()
+        scores = classification_scores(y_true_np, blended.argmax(dim=1).numpy())
+        acc = scores["accuracy"]
+        sweep_rows.append({"alpha": float(a), "accuracy": acc, "macro_f1": scores["macro_f1"]})
         if acc > best_acc:
             best_acc = acc
             best_alpha = a
+
+    blend_metrics = write_alpha_sweep(temp_output_dir, sweep_rows)
 
     run_name = f"ensemble_dinov2_habitus_openclip_latent_alpha{best_alpha:.2f}_size{args.input_size}"
     final_output_dir = os.path.join(REPORTS_ROOT, run_name)
@@ -216,7 +246,8 @@ def main():
         train_samples=train_samples,
         test_real=test_real, 
         output_dir=final_output_dir,
-        head_module=habitus_head
+        head_module=habitus_head,
+        epoch_metrics={**epoch_logger.as_series(), **blend_metrics}
     )
 
 if __name__ == "__main__":
