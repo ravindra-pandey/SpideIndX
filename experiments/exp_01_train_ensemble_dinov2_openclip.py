@@ -86,10 +86,13 @@ def main():
     dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)
     dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
     
-    crit = nn.CrossEntropyLoss(label_smoothing=0.05)
+    crit = nn.CrossEntropyLoss(label_smoothing=0.0)
     opt = torch.optim.AdamW(dino_head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(opt, mode="min", patience=5, factor=0.5)
     probe_metric_dir = os.path.join(REPORTS_ROOT, "temp_ensemble_dino_probe")
     epoch_logger = EpochMetricLogger(probe_metric_dir)
+    best_loss = float("inf")
+    best_state = None
 
     def forward_eval(batch):
         feats, labels = batch
@@ -116,12 +119,18 @@ def main():
                 val_total += labels.size(0)
         avg_val_loss = val_loss / val_total
         lr, _ = learning_rates(opt)
+        scheduler.step(avg_val_loss)
+        if avg_val_loss < best_loss:
+            best_loss = avg_val_loss
+            best_state = {k: v.detach().clone() for k, v in dino_head.state_dict().items()}
         train_scores = score_loader(forward_eval, dino_train_eval_loader, DEVICE)
         val_scores = score_loader(forward_eval, dino_test_loader, DEVICE)
         epoch_logger.log(build_epoch_row(
             epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr
         ))
-            
+
+    if best_state is not None:
+        dino_head.load_state_dict(best_state)
     dino_head.eval()
     with torch.no_grad():
         dino_probs = torch.softmax(dino_head(X_test_dino.to(DEVICE)), dim=1).cpu()

@@ -1,7 +1,12 @@
 import torch
 import torch.nn as nn
 from torchvision import models, transforms
-from torchvision.models import ConvNeXt_Base_Weights, RegNet_Y_16GF_Weights, Swin_V2_B_Weights
+from torchvision.models import (
+    ConvNeXt_Base_Weights,
+    ConvNeXt_V2_Huge_Weights,
+    RegNet_Y_16GF_Weights,
+    Swin_V2_B_Weights,
+)
 import open_clip
 from utils.dataset import ResizeWithPadding
 
@@ -40,6 +45,17 @@ def get_backbone(model_name: str, input_size: int = 518, device: str = "cuda"):
         backbone.classifier[2] = nn.Identity()
         backbone.eval()
         feature_dim = 1024
+
+        def extract_fn(imgs):
+            return backbone(imgs)
+
+    elif model_name == "convnextv2":
+        weights = ConvNeXt_V2_Huge_Weights.DEFAULT
+        eval_transform = weights.transforms()
+        backbone = models.convnextv2_huge(weights=weights).to(device)
+        backbone.classifier[2] = nn.Identity()
+        backbone.eval()
+        feature_dim = 2816
 
         def extract_fn(imgs):
             return backbone(imgs)

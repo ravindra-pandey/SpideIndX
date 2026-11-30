@@ -48,12 +48,12 @@ def extract_cached_features(extract_fn, dataset, batch_size=16):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", type=str, required=True, choices=["dinov2", "openclip", "convnext", "swin", "regnet"])
+    parser.add_argument("--model", type=str, required=True, choices=["dinov2", "openclip", "convnext", "convnextv2", "swin", "regnet"])
     parser.add_argument("--head", type=str, default="habitus", choices=["habitus", "cosine", "multidropout"], help="Select the classification head to train.")
     parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--weight_decay", type=float, default=1e-3)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=1e-2)
     parser.add_argument("--dropout", type=float, default=0.3)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--exp_name", type=str, default="02_Supervised_Head_Probing")
@@ -97,13 +97,13 @@ def main():
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
-    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=args.batch_size, shuffle=False)
     train_eval_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, shuffle=False)
 
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
     optimizer = torch.optim.AdamW(head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
 
     best_loss = float("inf")
     save_path = os.path.join(output_dir, "best_head.pth")
@@ -119,6 +119,8 @@ def main():
         train_loss = 0.0
         for feats, labels in train_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
+            if feats.size(0) < 2:
+                continue
             optimizer.zero_grad()
             logits = head(feats)
             loss = criterion(logits, labels)

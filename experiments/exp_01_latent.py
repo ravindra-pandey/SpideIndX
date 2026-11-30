@@ -138,7 +138,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", type=str, default="dinov2", choices=["all", "dinov2", "openclip", "convnext", "swin", "regnet"])
+    parser.add_argument("--model", type=str, default="dinov2", choices=["all", "dinov2", "openclip", "convnext", "convnextv2", "swin", "regnet"])
     parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--exp_name", type=str, default="01_Latent_Prototypes")
     args = parser.parse_args()

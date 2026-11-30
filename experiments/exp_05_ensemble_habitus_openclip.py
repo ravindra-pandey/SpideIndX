@@ -60,8 +60,8 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--lr", type=float, default=1e-4)
-    parser.add_argument("--weight_decay", type=float, default=1e-3)
+    parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight_decay", type=float, default=1e-2)
     parser.add_argument("--dropout", type=float, default=0.3)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
@@ -90,14 +90,14 @@ def main():
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
-    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler, drop_last=True)
+    dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
     dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
     dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)
 
     habitus_head = HabitusFusionHead(in_features=dino_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
     optimizer = torch.optim.AdamW(habitus_head.parameters(), lr=args.lr, weight_decay=args.weight_decay)
-    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=4, factor=0.5)
+    scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
 
     best_loss = float("inf")
     best_head_path = os.path.join(temp_output_dir, "best_dino_habitus.pth")
@@ -112,6 +112,8 @@ def main():
         train_loss = 0.0
         for feats, labels in dino_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
+            if feats.size(0) < 2:
+                continue
             optimizer.zero_grad()
             logits = habitus_head(feats)
             loss = criterion(logits, labels)

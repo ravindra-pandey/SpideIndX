@@ -60,11 +60,11 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
     class_counts = Counter(y_train.tolist())
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
-    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler, drop_last=True)
+    train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler)
     test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=batch_size, shuffle=False)
     train_eval_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, shuffle=False)
     
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.05)
+    criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
     optimizer = torch.optim.AdamW(head.parameters(), lr=lr, weight_decay=weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode="min", patience=5, factor=0.5)
     
@@ -81,6 +81,8 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
         train_loss = 0.0
         for feats, labels in train_loader:
             feats, labels = feats.to(DEVICE), labels.to(DEVICE)
+            if feats.size(0) < 2:
+                continue
             optimizer.zero_grad()
             logits = head(feats)
             loss = criterion(logits, labels)
@@ -125,7 +127,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--input_size", type=int, default=518)
     parser.add_argument("--hidden_dim", type=int, default=256)
-    parser.add_argument("--dropout", type=float, default=0.4)
+    parser.add_argument("--dropout", type=float, default=0.3)
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--lr", type=float, default=1e-3)
