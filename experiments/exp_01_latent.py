@@ -48,8 +48,8 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
 
     extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=input_size, device=DEVICE)
 
-    train_loader = DataLoader(DorsalSpiderDataset(train_samples, transform=eval_transform), batch_size=32, shuffle=False, num_workers=2)
-    test_loader = DataLoader(DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=32, shuffle=False, num_workers=2)
+    train_loader = DataLoader(DorsalSpiderDataset(train_samples, transform=eval_transform), batch_size=16, shuffle=False, num_workers=2)
+    test_loader = DataLoader(DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=16, shuffle=False, num_workers=2)
 
     print("Extracting train set embeddings & computing class prototypes...", flush=True)
     class_prototypes = {i: [] for i in range(num_classes)}

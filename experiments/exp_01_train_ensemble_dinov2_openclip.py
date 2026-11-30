@@ -43,7 +43,7 @@ random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
 
-def extract_features(extract_fn, dataset, batch_size=32):
+def extract_features(extract_fn, dataset, batch_size=16):
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
     feats_list, labels_list = [], []
     with torch.no_grad():
@@ -60,7 +60,7 @@ def main():
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--lr", type=float, default=1e-3)
     parser.add_argument("--weight_decay", type=float, default=1e-2)
-    parser.add_argument("--batch_size", type=int, default=32)
+    parser.add_argument("--batch_size", type=int, default=16)
     parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
     args = parser.parse_args()
 
