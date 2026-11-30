@@ -1,12 +1,7 @@
 import torch
 import torch.nn as nn
 from torchvision import models, transforms
-from torchvision.models import (
-    ConvNeXt_Base_Weights,
-    ConvNeXt_V2_Huge_Weights,
-    RegNet_Y_16GF_Weights,
-    Swin_V2_B_Weights,
-)
+from torchvision.models import ConvNeXt_Base_Weights, RegNet_Y_16GF_Weights, Swin_V2_B_Weights
 import open_clip
 from utils.dataset import ResizeWithPadding
 
@@ -50,12 +45,23 @@ def get_backbone(model_name: str, input_size: int = 518, device: str = "cuda"):
             return backbone(imgs)
 
     elif model_name == "convnextv2":
-        weights = ConvNeXt_V2_Huge_Weights.DEFAULT
-        eval_transform = weights.transforms()
-        backbone = models.convnextv2_huge(weights=weights).to(device)
-        backbone.classifier[2] = nn.Identity()
+        try:
+            import timm
+        except ImportError as exc:
+            raise ImportError(
+                "ConvNeXt V2 Huge is loaded with timm. Install it with: pip install timm"
+            ) from exc
+        # FCMAE, then ImageNet-22k, then ImageNet-1k at 512. The 2816-d pooled vector
+        # is the same representation as the torchvision Huge checkpoint Colab does not ship.
+        backbone = timm.create_model(
+            "convnextv2_huge.fcmae_ft_in22k_in1k_512",
+            pretrained=True,
+            num_classes=0,
+        ).to(device)
         backbone.eval()
-        feature_dim = 2816
+        feature_dim = backbone.num_features
+        data_config = timm.data.resolve_data_config({}, model=backbone)
+        eval_transform = timm.data.create_transform(**data_config, is_training=False)
 
         def extract_fn(imgs):
             return backbone(imgs)
