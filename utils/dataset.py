@@ -68,7 +68,41 @@ def normalize_stem(text):
     return stem.strip("_")
 
 
-def load_dataset_splits(base_path, train_ratio=0.80, min_images_for_test=2):
+def real_split_counts(n, train_ratio=0.80, val_ratio=0.10, test_ratio=0.10, min_val=2, min_test=2):
+    """Return (train, val, test) counts for one species.
+
+    Uses 80/10/10 when each 10% slice is already at least 2 photos.
+    Smaller species still keep 2 validation and 2 test photos, and the
+    remainder stays in train. Any leftover from flooring goes to train.
+    """
+    if abs((train_ratio + val_ratio + test_ratio) - 1.0) > 1e-6:
+        raise ValueError("train_ratio, val_ratio, and test_ratio must sum to 1.")
+    minimum = min_val + min_test + 1
+    if n < minimum:
+        raise ValueError(
+            f"Need at least {minimum} real photos for {min_val} validation, "
+            f"{min_test} test, and 1 train image; found {n}."
+        )
+    n_val = max(min_val, int(n * val_ratio))
+    n_test = max(min_test, int(n * test_ratio))
+    while n_val + n_test >= n:
+        if n_test > min_test and n_test >= n_val:
+            n_test -= 1
+        elif n_val > min_val:
+            n_val -= 1
+        else:
+            break
+    return n - n_val - n_test, n_val, n_test
+
+
+def load_dataset_splits(
+    base_path,
+    train_ratio=0.80,
+    val_ratio=0.10,
+    test_ratio=0.10,
+    min_val_images=2,
+    min_test_images=2,
+):
     orig_path = os.path.join(base_path, "original_dataset")
     down_path = os.path.join(base_path, "downloaded_dataset")
     aug_orig_path = os.path.join(base_path, "augmented_dataset", "original_augmented_dataset")
@@ -76,7 +110,6 @@ def load_dataset_splits(base_path, train_ratio=0.80, min_images_for_test=2):
 
     species_names = sorted(list(set(list_species_from_folder(orig_path) + list_species_from_folder(down_path))))
     class_to_idx = {species: idx for idx, species in enumerate(species_names)}
-    idx_to_class = {idx: species for species, idx in class_to_idx.items()}
 
     def collect_samples(dataset_path, source_name):
         samples = []
@@ -109,24 +142,44 @@ def load_dataset_splits(base_path, train_ratio=0.80, min_images_for_test=2):
     for sample in real_samples:
         class_to_samples.setdefault(sample["label"], []).append(sample)
 
-    train_real, test_real = [], []
-    for label, samples in class_to_samples.items():
-        random.shuffle(samples)
+    train_real, val_real, test_real = [], [], []
+    too_small = []
+    needed = min_val_images + min_test_images + 1
+    for species in species_names:
+        samples = class_to_samples.get(class_to_idx[species], [])
         n = len(samples)
-        if n < min_images_for_test:
-            train_real.extend(samples)
-        else:
-            split_point = max(1, int(n * train_ratio))
-            if split_point >= n:
-                split_point = n - 1
-            train_real.extend(samples[:split_point])
-            test_real.extend(samples[split_point:])
+        if n < needed:
+            too_small.append((species, n))
+            continue
+        random.shuffle(samples)
+        n_train, n_val, n_test = real_split_counts(
+            n,
+            train_ratio=train_ratio,
+            val_ratio=val_ratio,
+            test_ratio=test_ratio,
+            min_val=min_val_images,
+            min_test=min_test_images,
+        )
+        train_real.extend(samples[:n_train])
+        val_real.extend(samples[n_train:n_train + n_val])
+        test_real.extend(samples[n_train + n_val:n_train + n_val + n_test])
+    if too_small:
+        detail = ", ".join(f"{name} ({n})" for name, n in too_small)
+        raise ValueError(
+            f"These species have fewer than {needed} real photos, so they cannot "
+            f"keep {min_val_images} validation and {min_test_images} test images: {detail}"
+        )
 
-    # Match pre-generated augmentations strictly for training samples
-    train_keys = {}
-    for sample in train_real:
-        key = (sample["source"], sample["species"])
-        train_keys.setdefault(key, set()).add(normalize_stem(sample["stem"]))
+    # Augmentations follow the real training photo only. Validation and test stay real.
+    def stems_by_source(rows):
+        grouped = {}
+        for sample in rows:
+            key = (sample["source"], sample["species"])
+            grouped.setdefault(key, set()).add(normalize_stem(sample["stem"]))
+        return grouped
+
+    train_keys = stems_by_source(train_real)
+    held_out_keys = stems_by_source(val_real + test_real)
 
     augmented_train = []
     for source_name, aug_root in [("original", aug_orig_path), ("downloaded", aug_down_path)]:
@@ -142,14 +195,14 @@ def load_dataset_splits(base_path, train_ratio=0.80, min_images_for_test=2):
                 continue
 
             label = class_to_idx[species]
-            allowed_stems = train_keys.get((source_name, species), set())
+            allowed_stems = train_keys.get((source_name, species), set()) - held_out_keys.get((source_name, species), set())
 
             for root_dir, _, files in os.walk(species_dir):
                 for fname in sorted(files):
                     if fname.startswith(".") or not fname.lower().endswith(VALID_EXTENSIONS):
                         continue
                     aug_stem = normalize_stem(fname)
-                    if aug_stem in allowed_stems or any(aug_stem.startswith(st) for st in allowed_stems):
+                    if aug_stem in allowed_stems:
                         augmented_train.append({
                             "path": os.path.join(root_dir, fname),
                             "label": label,
@@ -160,4 +213,8 @@ def load_dataset_splits(base_path, train_ratio=0.80, min_images_for_test=2):
 
     train_samples = train_real + augmented_train
     random.shuffle(train_samples)
-    return train_samples, test_real, train_real, species_names, class_to_idx
+    print(
+        f"Real photos: train {len(train_real)}, val {len(val_real)}, test {len(test_real)}. "
+        f"Training rows with augmentations: {len(train_samples)}."
+    )
+    return train_samples, val_real, test_real, train_real, species_names, class_to_idx

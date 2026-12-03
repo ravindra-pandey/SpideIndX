@@ -66,7 +66,7 @@ def main():
     print(f"Run: {run_name}")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    train_samples, val_real, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
@@ -88,6 +88,7 @@ def main():
     ])
 
     train_dataset = DorsalSpiderDataset(train_samples, transform=train_transform)
+    val_dataset = DorsalSpiderDataset(val_real, transform=test_transform)
     test_dataset = DorsalSpiderDataset(test_real, transform=test_transform)
 
     class_counts = Counter([s["label"] for s in train_samples])
@@ -95,6 +96,7 @@ def main():
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, sampler=sampler, num_workers=2, drop_last=True)
+    val_loader = DataLoader(val_dataset, batch_size=args.batch_size, shuffle=False, num_workers=2)
     test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, num_workers=2)
     train_eval_loader = DataLoader(
         DorsalSpiderDataset(train_samples, transform=test_transform),
@@ -142,7 +144,7 @@ def main():
         model.eval()
         val_loss, val_total = 0.0, 0
         with torch.no_grad():
-            for images, labels in test_loader:
+            for images, labels in val_loader:
                 images, labels = images.to(DEVICE), labels.to(DEVICE)
                 logits = model(images)
                 val_loss += criterion(logits, labels).item() * images.size(0)
@@ -158,7 +160,7 @@ def main():
             torch.save(model.state_dict(), save_path)
 
         train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
-        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        val_scores = score_loader(forward_eval, val_loader, DEVICE)
         epoch_logger.log(build_epoch_row(
             epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr, lr_head
         ))
@@ -216,6 +218,7 @@ def main():
         metrics=computed_metrics,
         species_names=species_names,
         train_samples=train_samples,
+        val_real=val_real,
         test_real=test_real, 
         output_dir=output_dir,
         head_module=model.head,

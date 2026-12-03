@@ -42,7 +42,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
     print(f"Output Directory: {output_dir}")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    train_samples, val_real, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
@@ -131,6 +131,7 @@ def run_latent_experiment(model_name: str, input_size: int = 518, exp_name: str 
         metrics=computed_metrics,
         species_names=species_names,
         train_samples=train_samples,
+        val_real=val_real,
         test_real=test_real,
         output_dir=output_dir,
         head_module=None

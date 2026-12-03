@@ -18,8 +18,12 @@ class SpidexTracker:
         mlflow.set_experiment(experiment_name)
 
     @staticmethod
-    def _get_dataset_hash(train_samples, test_real):
-        all_paths = sorted([s["path"] for s in train_samples] + [s["path"] for s in test_real])
+    def _get_dataset_hash(train_samples, val_real, test_real):
+        all_paths = sorted(
+            [s["path"] for s in train_samples]
+            + [s["path"] for s in val_real]
+            + [s["path"] for s in test_real]
+        )
         return hashlib.sha256("".join(all_paths).encode("utf-8")).hexdigest()[:12]
 
     def log_experiment(
@@ -29,6 +33,7 @@ class SpidexTracker:
         metrics: dict,
         species_names: list,
         train_samples: list,
+        val_real: list,
         test_real: list,
         output_dir: str,
         head_module: nn.Module = None,
@@ -59,6 +64,7 @@ class SpidexTracker:
             "num_classes": len(species_names),
             "species_list": species_names,
             "train_samples_count": len(train_samples),
+            "val_samples_count": len(val_real),
             "test_samples_count": len(test_real)
         }
         
@@ -67,7 +73,7 @@ class SpidexTracker:
             json.dump(metadata, f, indent=2)
 
         with mlflow.start_run(run_name=run_name):
-            d_hash = self._get_dataset_hash(train_samples, test_real)
+            d_hash = self._get_dataset_hash(train_samples, val_real, test_real)
             mlflow.set_tag("dataset_version_hash", d_hash)
             mlflow.set_tag("head_name", head_info["head_class"])
 
@@ -75,8 +81,10 @@ class SpidexTracker:
             mlflow.log_text("\n".join(species_names), "metadata/species_list.txt")
 
             train_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in train_samples])
+            val_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in val_real])
             test_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in test_real])
             mlflow.log_input(from_pandas(train_df, name="train_split", targets="species"), context="training")
+            mlflow.log_input(from_pandas(val_df, name="val_split", targets="species"), context="validation")
             mlflow.log_input(from_pandas(test_df, name="test_split", targets="species"), context="testing")
 
             mlflow.log_params(hyperparameters)

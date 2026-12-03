@@ -5,8 +5,7 @@ Stream 1 trains a Habitus Fusion head on frozen DINOv2 features to learn special
 spider representations,
 while Stream 2 uses frozen OpenCLIP embeddings to compute prototypes (mean of embeddings per class).
 
-The resulting probabilities from both streams are blended via an optimal
-alpha weight.
+Alpha is chosen on the real validation photos. The reported score uses that alpha on the real test photos.
 """
 
 
@@ -75,13 +74,14 @@ def main():
     print(f"Running Ensemble: DINOv2 (Habitus) + OpenCLIP (Centroids) [Size: {args.input_size}]")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    train_samples, val_real, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/3] Extracting DINOv2 & Training Habitus Head...")
     dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
     X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
+    X_val_dino, y_val_dino = extract_features(dino_extract, DorsalSpiderDataset(val_real, transform=dino_tf), batch_size=args.batch_size)
     X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
     del dino_extract
     torch.cuda.empty_cache()
@@ -91,7 +91,7 @@ def main():
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
-    dino_test_loader = DataLoader(TensorDataset(X_test_dino, y_test_dino), batch_size=args.batch_size, shuffle=False)
+    dino_val_loader = DataLoader(TensorDataset(X_val_dino, y_val_dino), batch_size=args.batch_size, shuffle=False)
     dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)
 
     habitus_head = HabitusFusionHead(in_features=dino_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
@@ -126,7 +126,7 @@ def main():
         habitus_head.eval()
         val_loss, val_total = 0.0, 0
         with torch.no_grad():
-            for feats, labels in dino_test_loader:
+            for feats, labels in dino_val_loader:
                 feats, labels = feats.to(DEVICE), labels.to(DEVICE)
                 logits = habitus_head(feats)
                 val_loss += criterion(logits, labels).item() * feats.size(0)
@@ -141,7 +141,7 @@ def main():
             torch.save(habitus_head.state_dict(), best_head_path)
 
         train_scores = score_loader(forward_eval, dino_train_eval_loader, DEVICE)
-        val_scores = score_loader(forward_eval, dino_test_loader, DEVICE)
+        val_scores = score_loader(forward_eval, dino_val_loader, DEVICE)
         epoch_logger.log(build_epoch_row(
             epoch, avg_train_loss, val_loss, train_scores, val_scores, lr
         ))
@@ -149,12 +149,13 @@ def main():
     habitus_head.load_state_dict(torch.load(best_head_path))
     habitus_head.eval()
     with torch.no_grad():
-        dino_logits = habitus_head(X_test_dino.to(DEVICE))
-        dino_probs = torch.softmax(dino_logits, dim=1).cpu()
+        dino_val_probs = torch.softmax(habitus_head(X_val_dino.to(DEVICE)), dim=1).cpu()
+        dino_test_probs = torch.softmax(habitus_head(X_test_dino.to(DEVICE)), dim=1).cpu()
 
     print("\n[2/3] Extracting OpenCLIP & Computing Prototypes...")
     clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
     X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
+    X_val_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(val_real, transform=clip_tf), batch_size=args.batch_size)
     X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
     del clip_extract
     torch.cuda.empty_cache()
@@ -170,17 +171,17 @@ def main():
     proto_matrix = proto_matrix / proto_matrix.norm(p=2, dim=-1, keepdim=True)
 
     with torch.no_grad():
-        sims = torch.mm(X_test_clip, proto_matrix.T) / TEMPERATURE
-        clip_probs = torch.softmax(sims, dim=1).cpu()
+        clip_val_probs = torch.softmax(torch.mm(X_val_clip, proto_matrix.T) / TEMPERATURE, dim=1).cpu()
+        clip_test_probs = torch.softmax(torch.mm(X_test_clip, proto_matrix.T) / TEMPERATURE, dim=1).cpu()
 
-    print("\n[3/3] Evaluating Alpha Blending Ratios...")
-    y_true_np = y_test_dino.numpy()
+    print("\n[3/3] Evaluating Alpha Blending Ratios on validation...")
+    y_val_np = y_val_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
     sweep_rows = []
 
     for a in np.linspace(0.0, 1.0, 21):
-        blended = a * dino_probs + (1.0 - a) * clip_probs
-        scores = classification_scores(y_true_np, blended.argmax(dim=1).numpy())
+        blended = a * dino_val_probs + (1.0 - a) * clip_val_probs
+        scores = classification_scores(y_val_np, blended.argmax(dim=1).numpy())
         acc = scores["accuracy"]
         sweep_rows.append({"alpha": float(a), "accuracy": acc, "macro_f1": scores["macro_f1"]})
         if acc > best_acc:
@@ -196,9 +197,9 @@ def main():
         shutil.rmtree(final_output_dir)
     os.rename(temp_output_dir, final_output_dir)
 
-    final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
+    final_probs = best_alpha * dino_test_probs + (1.0 - best_alpha) * clip_test_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
-    all_y_true = y_true_np.tolist()
+    all_y_true = y_test_dino.numpy().tolist()
     all_y_probs = final_probs.numpy().tolist()
 
     records = []
@@ -230,6 +231,7 @@ def main():
         model_title=f"Ensemble Habitus + OpenCLIP [Alpha={best_alpha:.2f}]",
         gain_threshold=GAIN_THRESHOLD
     )
+    computed_metrics["val_selection_accuracy"] = float(best_acc)
 
     tracker = SpidexTracker(experiment_name=args.exp_name)
     tracker.log_experiment(
@@ -246,6 +248,7 @@ def main():
         metrics=computed_metrics,
         species_names=species_names,
         train_samples=train_samples,
+        val_real=val_real,
         test_real=test_real, 
         output_dir=final_output_dir,
         head_module=habitus_head,

@@ -139,7 +139,7 @@ def main():
     print(f"Run: {run_name}")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    train_samples, val_real, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
@@ -148,6 +148,10 @@ def main():
     print("Extracting RGB and Contour representations for training split...")
     train_dataset = DualStreamSpiderDataset(train_samples, input_size=args.input_size, transform=eval_transform)
     X_train_rgb, X_train_cnt, y_train = extract_dual_stream_features(extract_fn, train_dataset, batch_size=args.batch_size)
+
+    print("Extracting RGB and Contour representations for validation split...")
+    val_dataset = DualStreamSpiderDataset(val_real, input_size=args.input_size, transform=eval_transform)
+    X_val_rgb, X_val_cnt, y_val = extract_dual_stream_features(extract_fn, val_dataset, batch_size=args.batch_size)
 
     print("Extracting RGB and Contour representations for testing split...")
     test_dataset = DualStreamSpiderDataset(test_real, input_size=args.input_size, transform=eval_transform)
@@ -160,6 +164,7 @@ def main():
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     train_loader = DataLoader(TensorDataset(X_train_rgb, X_train_cnt, y_train), batch_size=args.batch_size, sampler=sampler)
+    val_loader = DataLoader(TensorDataset(X_val_rgb, X_val_cnt, y_val), batch_size=args.batch_size, shuffle=False)
     test_loader = DataLoader(TensorDataset(X_test_rgb, X_test_cnt, y_test), batch_size=args.batch_size, shuffle=False)
     train_eval_loader = DataLoader(TensorDataset(X_train_rgb, X_train_cnt, y_train), batch_size=args.batch_size, shuffle=False)
 
@@ -196,7 +201,7 @@ def main():
         head.eval()
         val_loss, val_total = 0.0, 0
         with torch.no_grad():
-            for f_rgb, f_cnt, labels in test_loader:
+            for f_rgb, f_cnt, labels in val_loader:
                 f_rgb, f_cnt, labels = f_rgb.to(DEVICE), f_cnt.to(DEVICE), labels.to(DEVICE)
                 logits = head(f_rgb, f_cnt)
                 val_loss += criterion(logits, labels).item() * f_rgb.size(0)
@@ -212,7 +217,7 @@ def main():
             torch.save(head.state_dict(), save_path)
 
         train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
-        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        val_scores = score_loader(forward_eval, val_loader, DEVICE)
         epoch_logger.log(build_epoch_row(
             epoch, avg_train_loss, avg_val_loss, train_scores, val_scores, lr
         ))
@@ -279,6 +284,7 @@ def main():
         metrics=computed_metrics,
         species_names=species_names,
         train_samples=train_samples,
+        val_real=val_real,
         test_real=test_real, 
         output_dir=output_dir,
         head_module=head,

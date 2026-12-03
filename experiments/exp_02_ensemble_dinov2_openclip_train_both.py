@@ -1,9 +1,8 @@
 """
 This experiment creates a dual-trained late-fusion ensemble.
 It independently trains two separate Two-Layer MLP classifiers: one on frozen DINOv2 features
-and the other on frozen OpenCLIP features. At test time, both trained models output their
-predicted class probability distributions, which are combined using soft voting across a range
-of alpha blending weights to find the optimal joint decision boundary.
+and the other on frozen OpenCLIP features. Alpha is chosen on the real validation photos. The reported score uses that frozen
+alpha on the real test photos. Training rows are the real training photos plus their augmentations.
 """
 
 import os
@@ -52,7 +51,7 @@ def extract_features(extract_fn, dataset, batch_size=16):
             labels_list.append(lbls)
     return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
-def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, hidden_dim, dropout_p, lr, weight_decay, epochs, batch_size, output_dir):
+def train_mlp_stream(model_name, X_train, y_train, X_val, y_val, num_classes, hidden_dim, dropout_p, lr, weight_decay, epochs, batch_size, output_dir):
     print(f"\n--- Training Two-Layer MLP Head for {model_name.upper()} ---")
     in_features = X_train.size(1)
     head = TwoLayerMLPHead(in_features, num_classes, hidden_dim=hidden_dim, dropout_p=dropout_p).to(DEVICE)
@@ -61,7 +60,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
     sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler)
-    test_loader = DataLoader(TensorDataset(X_test, y_test), batch_size=batch_size, shuffle=False)
+    val_loader = DataLoader(TensorDataset(X_val, y_val), batch_size=batch_size, shuffle=False)
     train_eval_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, shuffle=False)
     
     criterion = nn.CrossEntropyLoss(label_smoothing=0.0)
@@ -95,7 +94,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
         head.eval()
         val_loss, val_total = 0.0, 0
         with torch.no_grad():
-            for feats, labels in test_loader:
+            for feats, labels in val_loader:
                 feats, labels = feats.to(DEVICE), labels.to(DEVICE)
                 logits = head(feats)
                 val_loss += criterion(logits, labels).item() * feats.size(0)
@@ -110,18 +109,14 @@ def train_mlp_stream(model_name, X_train, y_train, X_test, y_test, num_classes, 
             torch.save(head.state_dict(), best_weights_path)
 
         train_scores = score_loader(forward_eval, train_eval_loader, DEVICE)
-        val_scores = score_loader(forward_eval, test_loader, DEVICE)
+        val_scores = score_loader(forward_eval, val_loader, DEVICE)
         epoch_logger.log(build_epoch_row(
             epoch, avg_train_loss, val_loss, train_scores, val_scores, current_lr
         ))
             
     head.load_state_dict(torch.load(best_weights_path))
     head.eval()
-    with torch.no_grad():
-        test_probs = torch.softmax(head(X_test.to(DEVICE)), dim=1).cpu()
-        
-    acc = (test_probs.argmax(dim=1).numpy() == y_test.numpy()).mean()
-    return head, test_probs, acc, epoch_logger.as_series(prefix=f"{model_name}_")
+    return head, epoch_logger.as_series(prefix=f"{model_name}_")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -143,13 +138,14 @@ def main():
     print(f"Dual MLP Ensemble: DINOv2 (Trained MLP) + OpenCLIP (Trained MLP) [Size: {args.input_size}]")
     print(f"=======================================================")
 
-    train_samples, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
+    train_samples, val_real, test_real, train_real, species_names, class_to_idx = load_dataset_splits(BASE_PATH)
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
     print("\n[1/4] Extracting DINOv2 representations...")
     dino_extract, dino_tf, _ = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
     X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
+    X_val_dino, y_val_dino = extract_features(dino_extract, DorsalSpiderDataset(val_real, transform=dino_tf), batch_size=args.batch_size)
     X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
     del dino_extract
     torch.cuda.empty_cache()
@@ -157,28 +153,37 @@ def main():
     print("\n[2/4] Extracting OpenCLIP representations...")
     clip_extract, clip_tf, _ = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
     X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
+    X_val_clip, y_val_clip = extract_features(clip_extract, DorsalSpiderDataset(val_real, transform=clip_tf), batch_size=args.batch_size)
     X_test_clip, y_test_clip = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
     del clip_extract
     torch.cuda.empty_cache()
 
     print("\n[3/4] Training individual MLP heads...")
-    dino_head, dino_probs, dino_acc, dino_epoch_metrics = train_mlp_stream(
-        "dinov2", X_train_dino, y_train_dino, X_test_dino, y_test_dino, num_classes,
+    dino_head, dino_epoch_metrics = train_mlp_stream(
+        "dinov2", X_train_dino, y_train_dino, X_val_dino, y_val_dino, num_classes,
         args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
     )
-    clip_head, clip_probs, clip_acc, clip_epoch_metrics = train_mlp_stream(
-        "openclip", X_train_clip, y_train_clip, X_test_clip, y_test_clip, num_classes,
+    clip_head, clip_epoch_metrics = train_mlp_stream(
+        "openclip", X_train_clip, y_train_clip, X_val_clip, y_val_clip, num_classes,
         args.hidden_dim, args.dropout, args.lr, args.weight_decay, args.epochs, args.batch_size, temp_output_dir
     )
 
-    print("\n[4/4] Sweeping Ensemble Weights (Alpha)...")
-    y_true_np = y_test_dino.numpy()
+    print("\n[4/4] Sweeping Ensemble Weights (Alpha) on validation...")
+    with torch.no_grad():
+        dino_val_probs = torch.softmax(dino_head(X_val_dino.to(DEVICE)), dim=1).cpu()
+        clip_val_probs = torch.softmax(clip_head(X_val_clip.to(DEVICE)), dim=1).cpu()
+        dino_probs = torch.softmax(dino_head(X_test_dino.to(DEVICE)), dim=1).cpu()
+        clip_probs = torch.softmax(clip_head(X_test_clip.to(DEVICE)), dim=1).cpu()
+    dino_acc = float((dino_probs.argmax(dim=1).numpy() == y_test_dino.numpy()).mean())
+    clip_acc = float((clip_probs.argmax(dim=1).numpy() == y_test_clip.numpy()).mean())
+
+    y_val_np = y_val_dino.numpy()
     best_acc, best_alpha = -1.0, 0.5
     sweep_rows = []
 
     for a in np.linspace(0.0, 1.0, 11):
-        blended = a * dino_probs + (1.0 - a) * clip_probs
-        scores = classification_scores(y_true_np, blended.argmax(dim=1).numpy())
+        blended = a * dino_val_probs + (1.0 - a) * clip_val_probs
+        scores = classification_scores(y_val_np, blended.argmax(dim=1).numpy())
         acc = scores["accuracy"]
         sweep_rows.append({"alpha": float(a), "accuracy": acc, "macro_f1": scores["macro_f1"]})
         if acc > best_acc:
@@ -196,7 +201,7 @@ def main():
 
     final_probs = best_alpha * dino_probs + (1.0 - best_alpha) * clip_probs
     all_y_pred = final_probs.argmax(dim=1).tolist()
-    all_y_true = y_true_np.tolist()
+    all_y_true = y_test_dino.numpy().tolist()
     all_y_probs = final_probs.numpy().tolist()
 
     records = []
@@ -231,7 +236,8 @@ def main():
     computed_metrics.update({
         "stream1_standalone_acc": float(dino_acc),
         "stream2_standalone_acc": float(clip_acc),
-        "ensemble_accuracy_lift": float(best_acc - max(dino_acc, clip_acc))
+        "val_selection_accuracy": float(best_acc),
+        "ensemble_accuracy_lift": float(computed_metrics["test_accuracy"] - max(dino_acc, clip_acc))
     })
 
     tracker = SpidexTracker(experiment_name=args.exp_name)
@@ -251,6 +257,7 @@ def main():
         metrics=computed_metrics,
         species_names=species_names,
         train_samples=train_samples,
+        val_real=val_real,
         test_real=test_real, 
         output_dir=final_output_dir,
         head_module=dino_head,
