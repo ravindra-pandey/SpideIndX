@@ -7,6 +7,7 @@ chosen on the real validation photos. The reported score uses that alpha on the 
 """
 
 
+import math
 import os
 import shutil
 import sys
@@ -81,7 +82,7 @@ def main():
 
     dino_head = LinearProbeHead(dino_dim, num_classes).to(DEVICE)
     class_counts = Counter(y_train_dino.tolist())
-    sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
+    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
     dino_train_eval_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, shuffle=False)

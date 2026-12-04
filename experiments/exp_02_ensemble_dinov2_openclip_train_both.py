@@ -5,6 +5,7 @@ and the other on frozen OpenCLIP features. Alpha is chosen on the real validatio
 alpha on the real test photos. Training rows are the real training photos plus their augmentations.
 """
 
+import math
 import os
 import sys
 import argparse
@@ -57,7 +58,7 @@ def train_mlp_stream(model_name, X_train, y_train, X_val, y_val, num_classes, hi
     head = TwoLayerMLPHead(in_features, num_classes, hidden_dim=hidden_dim, dropout_p=dropout_p).to(DEVICE)
     
     class_counts = Counter(y_train.tolist())
-    sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
+    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=batch_size, sampler=sampler)
     val_loader = DataLoader(TensorDataset(X_val, y_val), batch_size=batch_size, shuffle=False)

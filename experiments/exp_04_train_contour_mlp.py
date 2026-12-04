@@ -7,6 +7,7 @@ combined using one of three fusion strategies—concatenation, addition, or dyna
 before being passed to an MLP classifier.
 """
 
+import math
 import os
 import sys
 import argparse
@@ -160,7 +161,7 @@ def main():
     torch.cuda.empty_cache()
 
     class_counts = Counter(y_train.tolist())
-    sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
+    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     train_loader = DataLoader(TensorDataset(X_train_rgb, X_train_cnt, y_train), batch_size=args.batch_size, sampler=sampler)

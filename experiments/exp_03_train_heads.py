@@ -8,6 +8,7 @@ It supports training and comparing three different probing strategies:
 """
 
 
+import math
 import os
 import sys
 import argparse
@@ -95,7 +96,7 @@ def main():
     X_test, y_test = extract_cached_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=args.batch_size)
 
     class_counts = Counter(y_train.tolist())
-    sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
+    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler)

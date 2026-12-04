@@ -9,6 +9,7 @@ Alpha is chosen on the real validation photos. The reported score uses that alph
 """
 
 
+import math
 import os
 import sys
 import argparse
@@ -87,7 +88,7 @@ def main():
     torch.cuda.empty_cache()
 
     class_counts = Counter(y_train_dino.tolist())
-    sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
+    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
