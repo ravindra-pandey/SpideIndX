@@ -1,0 +1,11 @@
+open-clip-torch
+timm
+mlflow
+pandas
+numpy
+scikit-learn
+matplotlib
+seaborn
+pillow
+opencv-python
+requests

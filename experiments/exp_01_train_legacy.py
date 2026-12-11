@@ -6,7 +6,6 @@ classify dorsal spider images, serving as a historical baseline to measure perfo
 improvements introduced by modern foundation models like DINOv2 and OpenCLIP.
 """
 
-import math
 import os
 import sys
 import argparse
@@ -93,7 +92,7 @@ def main():
     test_dataset = DorsalSpiderDataset(test_real, transform=test_transform)
 
     class_counts = Counter([s["label"] for s in train_samples])
-    sample_weights = [1.0 / math.sqrt(class_counts[s["label"]]) for s in train_samples]
+    sample_weights = [1.0 / class_counts[s["label"]] for s in train_samples]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
     
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, sampler=sampler, num_workers=2, drop_last=True)

@@ -8,7 +8,6 @@ It supports training and comparing three different probing strategies:
 """
 
 
-import math
 import os
 import sys
 import argparse
@@ -25,27 +24,17 @@ import numpy as np
 from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, DEVICE
-from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.dataset import load_dataset_splits
 from utils.epoch_log import EpochMetricLogger, build_epoch_row, learning_rates, score_loader
+from utils.features import default_extract_batch_size, load_or_extract_rgb
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
-from models.backbones import get_backbone
 from models.heads import HabitusFusionHead, CosinePrototypeHead, MultiDropoutProbe
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
-
-def extract_cached_features(extract_fn, dataset, batch_size=16):
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
-    feats_list, labels_list = [], []
-    with torch.no_grad():
-        for imgs, lbls in loader:
-            feats = extract_fn(imgs.to(DEVICE))
-            feats_list.append(feats.cpu())
-            labels_list.append(lbls)
-    return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -57,6 +46,7 @@ def main():
     parser.add_argument("--weight_decay", type=float, default=1e-2)
     parser.add_argument("--dropout", type=float, default=0.3)
     parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--extract_batch_size", type=int, default=None)
     parser.add_argument("--exp_name", type=str, default="02_Supervised_Head_Probing")
     args = parser.parse_args()
 
@@ -66,7 +56,10 @@ def main():
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
-    extract_fn, eval_transform, feature_dim = get_backbone(model_name, input_size=args.input_size, device=DEVICE)
+    extract_batch_size = args.extract_batch_size or default_extract_batch_size(model_name)
+    X_train, y_train, X_val, y_val, X_test, y_test, feature_dim = load_or_extract_rgb(
+        model_name, args.input_size, extract_batch_size, train_samples, val_real, test_real
+    )
 
     if args.head == "habitus":
         head = HabitusFusionHead(in_features=feature_dim, num_classes=num_classes, dropout_p=args.dropout).to(DEVICE)
@@ -90,13 +83,8 @@ def main():
     print(f"Head Type: {head_class_name}")
     print(f"=======================================================")
 
-    print(f"Extracting frozen latent features for {model_name.upper()}...")
-    X_train, y_train = extract_cached_features(extract_fn, DorsalSpiderDataset(train_samples, transform=eval_transform), batch_size=args.batch_size)
-    X_val, y_val = extract_cached_features(extract_fn, DorsalSpiderDataset(val_real, transform=eval_transform), batch_size=args.batch_size)
-    X_test, y_test = extract_cached_features(extract_fn, DorsalSpiderDataset(test_real, transform=eval_transform), batch_size=args.batch_size)
-
     class_counts = Counter(y_train.tolist())
-    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train]
+    sample_weights = [1.0 / class_counts[label.item()] for label in y_train]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=args.batch_size, sampler=sampler)
@@ -216,7 +204,8 @@ def main():
             "lr": args.lr,
             "weight_decay": args.weight_decay,
             "epochs": args.epochs,
-            "input_size": args.input_size
+            "input_size": args.input_size,
+            "extract_batch_size": extract_batch_size,
         },
         metrics=computed_metrics,
         species_names=species_names,

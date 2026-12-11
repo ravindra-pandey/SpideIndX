@@ -9,7 +9,6 @@ Alpha is chosen on the real validation photos. The reported score uses that alph
 """
 
 
-import math
 import os
 import sys
 import argparse
@@ -26,7 +25,8 @@ import numpy as np
 from PIL import ImageFile
 
 from config.settings import BASE_PATH, REPORTS_ROOT, SEED, GAIN_THRESHOLD, TEMPERATURE, DEVICE
-from utils.dataset import load_dataset_splits, DorsalSpiderDataset
+from utils.dataset import load_dataset_splits
+from utils.features import default_extract_batch_size, l2_normalize, load_or_extract_rgb
 from utils.epoch_log import (
     EpochMetricLogger,
     build_epoch_row,
@@ -37,24 +37,12 @@ from utils.epoch_log import (
 )
 from utils.metrics import generate_experiment_reports
 from utils.tracker import SpidexTracker
-from models.backbones import get_backbone
 from models.heads import HabitusFusionHead
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 random.seed(SEED)
 np.random.seed(SEED)
 torch.manual_seed(SEED)
-
-def extract_features(extract_fn, dataset, batch_size=16):
-    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=2)
-    feats_list, labels_list = [], []
-    with torch.no_grad():
-        for imgs, lbls in loader:
-            feats = extract_fn(imgs.to(DEVICE))
-            feats = feats / feats.norm(p=2, dim=-1, keepdim=True)
-            feats_list.append(feats.cpu())
-            labels_list.append(lbls)
-    return torch.cat(feats_list, dim=0), torch.cat(labels_list, dim=0)
 
 def main():
     parser = argparse.ArgumentParser()
@@ -64,6 +52,7 @@ def main():
     parser.add_argument("--weight_decay", type=float, default=1e-2)
     parser.add_argument("--dropout", type=float, default=0.3)
     parser.add_argument("--batch_size", type=int, default=16)
+    parser.add_argument("--extract_batch_size", type=int, default=None)
     parser.add_argument("--exp_name", type=str, default="03_Multi_Paradigm_Ensembles")
     args = parser.parse_args()
 
@@ -79,16 +68,15 @@ def main():
     num_classes = len(species_names)
     baseline_prob = 1.0 / num_classes
 
-    print("\n[1/3] Extracting DINOv2 & Training Habitus Head...")
-    dino_extract, dino_tf, dino_dim = get_backbone("dinov2", input_size=args.input_size, device=DEVICE)
-    X_train_dino, y_train_dino = extract_features(dino_extract, DorsalSpiderDataset(train_samples, transform=dino_tf), batch_size=args.batch_size)
-    X_val_dino, y_val_dino = extract_features(dino_extract, DorsalSpiderDataset(val_real, transform=dino_tf), batch_size=args.batch_size)
-    X_test_dino, y_test_dino = extract_features(dino_extract, DorsalSpiderDataset(test_real, transform=dino_tf), batch_size=args.batch_size)
-    del dino_extract
-    torch.cuda.empty_cache()
+    print("\n[1/3] DINOv2 features and Habitus head...")
+    dino_extract_batch = args.extract_batch_size or default_extract_batch_size("dinov2")
+    X_train_dino, y_train_dino, X_val_dino, y_val_dino, X_test_dino, y_test_dino, dino_dim = load_or_extract_rgb(
+        "dinov2", args.input_size, dino_extract_batch, train_samples, val_real, test_real
+    )
+    X_train_dino, X_val_dino, X_test_dino = l2_normalize(X_train_dino), l2_normalize(X_val_dino), l2_normalize(X_test_dino)
 
     class_counts = Counter(y_train_dino.tolist())
-    sample_weights = [1.0 / math.sqrt(class_counts[label.item()]) for label in y_train_dino]
+    sample_weights = [1.0 / class_counts[label.item()] for label in y_train_dino]
     sampler = WeightedRandomSampler(weights=sample_weights, num_samples=len(sample_weights), replacement=True)
 
     dino_loader = DataLoader(TensorDataset(X_train_dino, y_train_dino), batch_size=args.batch_size, sampler=sampler)
@@ -153,13 +141,12 @@ def main():
         dino_val_probs = torch.softmax(habitus_head(X_val_dino.to(DEVICE)), dim=1).cpu()
         dino_test_probs = torch.softmax(habitus_head(X_test_dino.to(DEVICE)), dim=1).cpu()
 
-    print("\n[2/3] Extracting OpenCLIP & Computing Prototypes...")
-    clip_extract, clip_tf, clip_dim = get_backbone("openclip", input_size=args.input_size, device=DEVICE)
-    X_train_clip, y_train_clip = extract_features(clip_extract, DorsalSpiderDataset(train_samples, transform=clip_tf), batch_size=args.batch_size)
-    X_val_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(val_real, transform=clip_tf), batch_size=args.batch_size)
-    X_test_clip, _ = extract_features(clip_extract, DorsalSpiderDataset(test_real, transform=clip_tf), batch_size=args.batch_size)
-    del clip_extract
-    torch.cuda.empty_cache()
+    print("\n[2/3] OpenCLIP prototypes...")
+    clip_extract_batch = args.extract_batch_size or default_extract_batch_size("openclip")
+    X_train_clip, y_train_clip, X_val_clip, _, X_test_clip, _, clip_dim = load_or_extract_rgb(
+        "openclip", args.input_size, clip_extract_batch, train_samples, val_real, test_real
+    )
+    X_train_clip, X_val_clip, X_test_clip = l2_normalize(X_train_clip), l2_normalize(X_val_clip), l2_normalize(X_test_clip)
 
     class_prototypes = {i: [] for i in range(num_classes)}
     for feat, label in zip(X_train_clip, y_train_clip):
@@ -244,7 +231,9 @@ def main():
             "temperature": TEMPERATURE,
             "input_size": args.input_size,
             "epochs": args.epochs,
-            "lr": args.lr
+            "lr": args.lr,
+            "dino_extract_batch_size": dino_extract_batch,
+            "clip_extract_batch_size": clip_extract_batch,
         },
         metrics=computed_metrics,
         species_names=species_names,
