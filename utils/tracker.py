@@ -10,6 +10,7 @@ import mlflow.data
 from mlflow.data.pandas_dataset import from_pandas
 
 from config.settings import MLFLOW_TRACKING_DIR
+from utils.dataset import class_split_rows, write_class_split_counts
 
 class SpidexTracker:
     def __init__(self, experiment_name: str):
@@ -57,6 +58,8 @@ class SpidexTracker:
                 "architecture_repr": "Cosine similarity to class mean prototype"
             }
 
+        split_rows = class_split_rows(train_samples, val_real, test_real, species_names)
+        write_class_split_counts(split_rows, os.path.join(output_dir, "class_split_counts.csv"))
         metadata = {
             "run_name": run_name,
             "head_details": head_info,
@@ -64,6 +67,7 @@ class SpidexTracker:
             "metrics": metrics,
             "num_classes": len(species_names),
             "species_list": species_names,
+            "class_split_counts": split_rows,
             "train_samples_count": len(train_samples),
             "val_samples_count": len(val_real),
             "test_samples_count": len(test_real)

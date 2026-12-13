@@ -1,11 +1,15 @@
 # utils/dataset.py
+import csv
 import os
 import re
 import random
+from collections import Counter
 import torch
 from PIL import Image, ImageOps, ImageFile
 from torch.utils.data import Dataset
 from torchvision import transforms
+
+from config.settings import REPORTS_ROOT
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 VALID_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".tif", ".tiff")
@@ -93,6 +97,45 @@ def real_split_counts(n, train_ratio=0.80, val_ratio=0.10, test_ratio=0.10, min_
         else:
             break
     return n - n_val - n_test, n_val, n_test
+
+
+def class_split_rows(train_samples, val_real, test_real, species_names):
+    """One row per species: real train/val/test and the training total with augmentations."""
+    def counts(rows):
+        return Counter(sample["species"] for sample in rows)
+
+    real_train = counts(sample for sample in train_samples if "augmented" not in sample.get("source", ""))
+    augmented = counts(sample for sample in train_samples if "augmented" in sample.get("source", ""))
+    val_counts = counts(val_real)
+    test_counts = counts(test_real)
+    rows = []
+    for species in species_names:
+        n_train = real_train[species]
+        n_val = val_counts[species]
+        n_test = test_counts[species]
+        n_aug = augmented[species]
+        rows.append({
+            "species": species,
+            "real_train": n_train,
+            "real_val": n_val,
+            "real_test": n_test,
+            "real_total": n_train + n_val + n_test,
+            "augmented_train": n_aug,
+            "train_total": n_train + n_aug,
+        })
+    return rows
+
+
+def write_class_split_counts(rows, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fieldnames = [
+        "species", "real_train", "real_val", "real_test",
+        "real_total", "augmented_train", "train_total",
+    ]
+    with open(path, "w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        writer.writerows(rows)
 
 
 def load_dataset_splits(
@@ -213,8 +256,15 @@ def load_dataset_splits(
 
     train_samples = train_real + augmented_train
     random.shuffle(train_samples)
+    split_rows = class_split_rows(train_samples, val_real, test_real, species_names)
+    write_class_split_counts(split_rows, os.path.join(REPORTS_ROOT, "class_split_counts.csv"))
     print(
         f"Real photos: train {len(train_real)}, val {len(val_real)}, test {len(test_real)}. "
         f"Training rows with augmentations: {len(train_samples)}."
     )
+    print("Per class: real train / real total / train total (real + augmented)")
+    for row in split_rows:
+        print(
+            f"  {row['species']}: {row['real_train']} / {row['real_total']} / {row['train_total']}"
+        )
     return train_samples, val_real, test_real, train_real, species_names, class_to_idx
