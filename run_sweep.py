@@ -1,4 +1,4 @@
-"""Run the 518px and 224px sweeps on one GPU.
+"""Run the 75-command 518px sweep on one GPU.
 
 One process fills each feature cache. Later commands for that backbone wait,
 then train at the same time. Training batch size stays 16. Only the frozen
@@ -30,8 +30,7 @@ MEMORY_BUDGET_GB = 72
 HEAD_GB = 4
 MAX_CONCURRENT = 12
 
-MODELS_518 = ["swin", "regnet", "convnext", "dinov2", "openclip", "convnextv2"]
-MODELS_224 = ["swin", "regnet", "convnext", "dinov2", "openclip"]
+MODELS = ["swin", "regnet", "convnext", "dinov2", "openclip", "convnextv2"]
 HIDDEN_DIMS = [64, 128, 256, 512, 1024]
 HEADS = ["habitus", "cosine", "multidropout"]
 FUSIONS = ["concat", "add", "gated"]
@@ -62,25 +61,6 @@ class Job:
     memory_gb: int = HEAD_GB
 
 
-def extract_batch(model: str, input_size: int) -> int:
-    if model == "dinov2" and input_size == 224:
-        return 64
-    return EXTRACT_BATCH[model]
-
-
-def extract_memory(model: str, input_size: int) -> int:
-    if model == "dinov2" and input_size == 224:
-        return 22
-    return EXTRACT_GB[model]
-
-
-def owns_rgb_cache(model: str, input_size: int) -> bool:
-    # DINOv2 224 and 518 are different caches. Every other backbone shares one.
-    if model == "dinov2":
-        return True
-    return input_size == 518
-
-
 def build_jobs() -> list:
     jobs = {}
 
@@ -90,101 +70,89 @@ def build_jobs() -> list:
     def python(script, args):
         return [sys.executable, str(REPO_ROOT / "experiments" / script), *args]
 
-    for input_size, models, exp_suffix in (
-        (518, MODELS_518, "518px"),
-        (224, MODELS_224, "224px"),
-    ):
-        for model in models:
-            batch = str(extract_batch(model, input_size))
-            latent_id = f"latent-{model}-{input_size}"
-            fills_cache = owns_rgb_cache(model, input_size)
-            extractor_id = latent_id if fills_cache else f"latent-{model}-518"
-            latent_needs = [] if fills_cache else [extractor_id]
-            latent_memory = extract_memory(model, input_size) if fills_cache else HEAD_GB
+    for model in MODELS:
+        batch = str(EXTRACT_BATCH[model])
+        latent_id = f"latent-{model}"
+        add(
+            latent_id,
+            python("exp_01_latent.py", [
+                "--model", model,
+                "--input_size", "518",
+                "--extract_batch_size", batch,
+                "--exp_name", "01_Latent_Prototypes_518px",
+            ]),
+            [],
+            EXTRACT_GB[model],
+        )
+        for hidden in HIDDEN_DIMS:
             add(
-                latent_id,
-                python("exp_01_latent.py", [
+                f"mlp-{model}-{hidden}",
+                python("exp_02_train_mlp.py", [
                     "--model", model,
-                    "--input_size", str(input_size),
+                    "--hidden_dim", str(hidden),
+                    "--input_size", "518",
                     "--extract_batch_size", batch,
-                    "--exp_name", f"01_Latent_Prototypes_{exp_suffix}",
+                    "--exp_name", "02_Supervised_MLP_518px",
                 ]),
-                latent_needs,
-                latent_memory,
+                [latent_id],
+                HEAD_GB,
             )
-            for hidden in HIDDEN_DIMS:
-                add(
-                    f"mlp-{model}-{hidden}-{input_size}",
-                    python("exp_02_train_mlp.py", [
-                        "--model", model,
-                        "--hidden_dim", str(hidden),
-                        "--input_size", str(input_size),
-                        "--extract_batch_size", batch,
-                        "--exp_name", f"02_Supervised_MLP_{exp_suffix}",
-                    ]),
-                    [extractor_id],
-                    HEAD_GB,
-                )
-            for head in HEADS:
-                add(
-                    f"head-{model}-{head}-{input_size}",
-                    python("exp_03_train_heads.py", [
-                        "--model", model,
-                        "--head", head,
-                        "--input_size", str(input_size),
-                        "--extract_batch_size", batch,
-                        "--exp_name", f"02_Supervised_Heads_{exp_suffix}",
-                    ]),
-                    [extractor_id],
-                    HEAD_GB,
-                )
-            for mode in FUSIONS:
-                contour_id = f"contour-{model}-{mode}-{input_size}"
-                is_first = mode == "concat"
-                add(
-                    contour_id,
-                    python("exp_04_train_contour_mlp.py", [
-                        "--model", model,
-                        "--fusion_mode", mode,
-                        "--input_size", str(input_size),
-                        "--extract_batch_size", batch,
-                        "--exp_name", f"04_Contour_Fusion_{exp_suffix}",
-                    ]),
-                    [extractor_id] if is_first else [extractor_id, f"contour-{model}-concat-{input_size}"],
-                    extract_memory(model, input_size) if is_first else HEAD_GB,
-                )
+        for head in HEADS:
+            add(
+                f"head-{model}-{head}",
+                python("exp_03_train_heads.py", [
+                    "--model", model,
+                    "--head", head,
+                    "--input_size", "518",
+                    "--extract_batch_size", batch,
+                    "--exp_name", "02_Supervised_Heads_518px",
+                ]),
+                [latent_id],
+                HEAD_GB,
+            )
+        for mode in FUSIONS:
+            add(
+                f"contour-{model}-{mode}",
+                python("exp_04_train_contour_mlp.py", [
+                    "--model", model,
+                    "--fusion_mode", mode,
+                    "--input_size", "518",
+                    "--extract_batch_size", batch,
+                    "--exp_name", "04_Contour_Fusion_518px",
+                ]),
+                [latent_id] if mode == "concat" else [latent_id, f"contour-{model}-concat"],
+                EXTRACT_GB[model] if mode == "concat" else HEAD_GB,
+            )
 
-        dino_extractor = f"latent-dinov2-{input_size}"
-        clip_extractor = "latent-openclip-518"
-        ensemble_needs = [dino_extractor, clip_extractor]
-        ensemble_common = ["--input_size", str(input_size), "--exp_name", f"03_Ensembles_{exp_suffix}"]
-        add(
-            f"ensemble-probe-{input_size}",
-            python("exp_01_train_ensemble_dinov2_openclip.py", [
-                *ensemble_common,
-                "--extract_batch_size", "32",
-            ]),
-            ensemble_needs,
-            HEAD_GB,
-        )
-        add(
-            f"ensemble-mlp-{input_size}",
-            python("exp_02_ensemble_dinov2_openclip_train_both.py", [
-                *ensemble_common,
-                "--extract_batch_size", "32",
-            ]),
-            ensemble_needs,
-            HEAD_GB,
-        )
-        add(
-            f"ensemble-habitus-{input_size}",
-            python("exp_05_ensemble_habitus_openclip.py", [
-                *ensemble_common,
-                "--extract_batch_size", "32",
-            ]),
-            ensemble_needs,
-            HEAD_GB,
-        )
+    ensemble_needs = ["latent-dinov2", "latent-openclip"]
+    ensemble_common = ["--input_size", "518", "--exp_name", "03_Ensembles_518px"]
+    add(
+        "ensemble-probe",
+        python("exp_01_train_ensemble_dinov2_openclip.py", [
+            *ensemble_common,
+            "--extract_batch_size", "32",
+        ]),
+        ensemble_needs,
+        HEAD_GB,
+    )
+    add(
+        "ensemble-mlp",
+        python("exp_02_ensemble_dinov2_openclip_train_both.py", [
+            *ensemble_common,
+            "--extract_batch_size", "32",
+        ]),
+        ensemble_needs,
+        HEAD_GB,
+    )
+    add(
+        "ensemble-habitus",
+        python("exp_05_ensemble_habitus_openclip.py", [
+            *ensemble_common,
+            "--extract_batch_size", "32",
+        ]),
+        ensemble_needs,
+        HEAD_GB,
+    )
 
     return list(jobs.values())
 
