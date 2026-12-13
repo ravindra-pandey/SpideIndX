@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import hashlib
 from pathlib import Path
 import pandas as pd
@@ -72,31 +73,41 @@ class SpidexTracker:
         with open(meta_filepath, "w") as f:
             json.dump(metadata, f, indent=2)
 
-        with mlflow.start_run(run_name=run_name):
-            d_hash = self._get_dataset_hash(train_samples, val_real, test_real)
-            mlflow.set_tag("dataset_version_hash", d_hash)
-            mlflow.set_tag("head_name", head_info["head_class"])
+        def _log_run():
+            with mlflow.start_run(run_name=run_name):
+                d_hash = self._get_dataset_hash(train_samples, val_real, test_real)
+                mlflow.set_tag("dataset_version_hash", d_hash)
+                mlflow.set_tag("head_name", head_info["head_class"])
 
-            mlflow.log_param("num_classes", len(species_names))
-            mlflow.log_text("\n".join(species_names), "metadata/species_list.txt")
+                mlflow.log_param("num_classes", len(species_names))
+                mlflow.log_text("\n".join(species_names), "metadata/species_list.txt")
 
-            train_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in train_samples])
-            val_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in val_real])
-            test_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in test_real])
-            mlflow.log_input(from_pandas(train_df, name="train_split", targets="species"), context="training")
-            mlflow.log_input(from_pandas(val_df, name="val_split", targets="species"), context="validation")
-            mlflow.log_input(from_pandas(test_df, name="test_split", targets="species"), context="testing")
+                train_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in train_samples])
+                val_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in val_real])
+                test_df = pd.DataFrame([{"path": s["path"], "species": s["species"]} for s in test_real])
+                mlflow.log_input(from_pandas(train_df, name="train_split", targets="species"), context="training")
+                mlflow.log_input(from_pandas(val_df, name="val_split", targets="species"), context="validation")
+                mlflow.log_input(from_pandas(test_df, name="test_split", targets="species"), context="testing")
 
-            mlflow.log_params(hyperparameters)
-            mlflow.log_param("trainable_params", head_info["total_trainable_params"])
-            mlflow.log_metrics(metrics)
+                mlflow.log_params(hyperparameters)
+                mlflow.log_param("trainable_params", head_info["total_trainable_params"])
+                mlflow.log_metrics(metrics)
 
-            if epoch_metrics:
-                for metric_name, values in epoch_metrics.items():
-                    for step, val in enumerate(values):
-                        mlflow.log_metric(metric_name, val, step=step)
+                if epoch_metrics:
+                    for metric_name, values in epoch_metrics.items():
+                        for step, val in enumerate(values):
+                            mlflow.log_metric(metric_name, val, step=step)
 
-            mlflow.log_artifacts(output_dir)
+                mlflow.log_artifacts(output_dir)
+
+        for attempt in range(30):
+            try:
+                _log_run()
+                break
+            except Exception as exc:
+                if "locked" not in str(exc).lower() or attempt == 29:
+                    raise
+                time.sleep(2)
 
         print(f"[Tracker] Saved metadata to: {meta_filepath}")
         print(f"[Tracker] Logged run '{run_name}' to central MLflow.")

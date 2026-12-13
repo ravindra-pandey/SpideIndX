@@ -1,9 +1,12 @@
 import os
 import torch
 
-BASE_PATH = os.environ.get("SPIDEX_DATA", "/content/spidex-dataset")
-REPORTS_ROOT = os.environ.get("SPIDEX_REPORTS", "/content/drive/MyDrive/Spidex/spidex-reports")
-MLFLOW_TRACKING_DIR = os.environ.get("SPIDEX_MLFLOW", "/content/drive/MyDrive/Spidex/mlflow")
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_WORKSPACE = os.path.dirname(_REPO_ROOT)
+
+BASE_PATH = os.environ.get("SPIDEX_DATA", os.path.join(_WORKSPACE, "spidex-dataset"))
+REPORTS_ROOT = os.environ.get("SPIDEX_REPORTS", os.path.join(_WORKSPACE, "spidex-reports"))
+MLFLOW_TRACKING_DIR = os.environ.get("SPIDEX_MLFLOW", os.path.join(_WORKSPACE, "spidex-mlflow"))
 MLFLOW_EXPERIMENT_NAME = "Spider_Classification_Benchmark"
 
 SEED = 42

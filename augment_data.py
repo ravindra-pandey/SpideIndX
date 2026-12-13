@@ -9,8 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 from torchvision.transforms import v2
 from torchvision.io import write_png
 
-# --- PATH CONFIGURATION (STRICTLY LOCAL ON /content/) ---
-BASE_PATH = "/content/spidex-dataset"
+# Dataset sits next to the repo: ~/Spidex/spidex-dataset
+_REPO_ROOT = Path(__file__).resolve().parent
+_WORKSPACE = _REPO_ROOT.parent
+BASE_PATH = os.environ.get("SPIDEX_DATA", str(_WORKSPACE / "spidex-dataset"))
 ORIGINAL_DATASET_PATH = os.path.join(BASE_PATH, "original_dataset")
 AUGMENTED_ROOT_PATH = os.path.join(BASE_PATH, "augmented_dataset")
 AUGMENTED_ORIGINAL_PATH = os.path.join(AUGMENTED_ROOT_PATH, "original_augmented_dataset")
